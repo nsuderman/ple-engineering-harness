@@ -42,6 +42,7 @@ from harness import docx_writer
 from harness import fulltext
 from harness import images
 from harness import checkpoint
+from harness.keeper import Keeper
 from harness.agents import (
     MCP_CATALOG,
     MCP_DIRECT,
@@ -189,6 +190,8 @@ class Agent:
     self.audit_rounds: int = 0
     self.last_audit_verdict: str = ""
     self.last_audit_serious: int = 0
+    self.keeper = Keeper()
+    self.restored_turn: int = 0
     self.audit_extensions: int = 0
     # Time-based run length (see config: HARD_MAX_TURNS / TURN_EXTENSION).
     self.turn_budget: int = MAX_TURNS
@@ -859,11 +862,12 @@ class Agent:
     await self.session.log(
         f"checker: {'PASS' if res.get('passed') else 'FAIL'} exit={res.get('exit_code')}"
         f" fails={len(res.get('fails') or [])}")
-    if res.get("passed"):
+    warn = await self.keeper.after_check(self, expected, bool(res.get("passed")))
+    if res.get("passed") and not warn:
       await checkpoint.save_package(self, "pass")  # development only (HARNESS_CHECKPOINT=1)
     if res.get("passed") and prev.get("passed") and not force:
-      return ""
-    return checker_mod.format_result(res)
+      return warn
+    return checker_mod.format_result(res) + warn
 
   async def package_safety_net(self, reason: str) -> list[dict[str, Any]]:
     """Builds or refreshes zip deliverables from the files beside them; never raises."""
@@ -1931,8 +1935,19 @@ async def solve(session: taskbridge.Session) -> str:
   try:
     answer = await agent.run()
   finally:
+    try:
+      if await agent.keeper.at_exit(agent, agent.expected_deliverables(),
+                                    bool(agent.checker_state.get("passed"))):
+        agent.restored_turn = agent.keeper.good_turn
+    except Exception as exc:  # pylint: disable=broad-except
+      await agent.session.log(f"keeper: exit check failed: {exc!r}"[:300])
     await agent.package_safety_net("exit")
     await checkpoint.save_package(agent, "final")  # development only (HARNESS_CHECKPOINT=1)
+  if agent.restored_turn:
+    answer = (answer or "").rstrip() + (
+        f"\n\n(The deliverables on disk are the version that passed the deliverable checks at"
+        f" turn {agent.restored_turn}; later rework failed those checks or lost content, so it"
+        " was not kept.)")
   if "(missing)" in (answer or ""):
     # The exit packaging may have just built a deliverable the message lists as missing.
     stale = agent.deliverables_block()

@@ -1,0 +1,224 @@
+"""Keeps the last deliverables that passed the checker, and catches rebuilds that lose content.
+
+Late rework can rebuild a deliverable smaller than an earlier version that already passed the
+checker: a table losing most of its rows, a document losing sections. The checker can still
+pass (it checks format, not coverage), and the grader then scores the poorer version.
+
+So each time the checker passes, the deliverables are measured by file format (rows of a CSV
+or worksheet, paragraphs of a document, lines of text, members of an archive) and copied to
+/tmp/_ple_keep/good/. A later check that finds a deliverable well below that measure warns
+the model with the numbers. At exit, if the deliverables on disk are missing, fail the checker
+or have lost content, the kept copy is put back.
+"""
+
+from __future__ import annotations
+
+import json
+import shlex
+from typing import Any
+
+KEEP_DIR = "/tmp/_ple_keep/good"
+SHRINK_FRACTION = 0.6  # below 60% of the kept measure is a regression
+MIN_LOSS = 3  # and at least this many units (rows, paragraphs, lines) lost
+
+# Runs in the task container with the standard library only. Prints {path: measure}.
+_MEASURE_PY = r'''
+import json, os, re, sys, zipfile
+TEXT = (".csv", ".tsv", ".txt", ".md", ".json", ".dxf", ".py", ".yaml", ".yml", ".xml", ".html", ".tex", ".inp", ".idf")
+def units_of(name, data):
+    n = name.lower()
+    if n.endswith((".xlsx", ".xlsm")):
+        try:
+            import io
+            z = zipfile.ZipFile(io.BytesIO(data))
+            return sum(len(re.findall(rb"<row[ >]", z.read(m))) for m in z.namelist()
+                       if m.startswith("xl/worksheets/") and m.endswith(".xml")), "rows"
+        except Exception:
+            return None, ""
+    if n.endswith(".docx"):
+        try:
+            import io
+            z = zipfile.ZipFile(io.BytesIO(data))
+            return len(re.findall(rb"<w:p[ >]", z.read("word/document.xml"))), "paragraphs"
+        except Exception:
+            return None, ""
+    if n.endswith((".csv", ".tsv")):
+        return sum(1 for ln in data.splitlines() if ln.strip()), "rows"
+    if n.endswith(TEXT):
+        return sum(1 for ln in data.splitlines() if ln.strip()), "lines"
+    return None, ""
+def measure(path):
+    if not os.path.isfile(path):
+        return {"exists": False}
+    data = open(path, "rb").read()
+    out = {"exists": True, "bytes": len(data)}
+    if path.lower().endswith(".zip"):
+        members = {}
+        try:
+            z = zipfile.ZipFile(path)
+            for m in z.namelist():
+                if m.endswith("/"):
+                    continue
+                d = z.read(m)
+                u, kind = units_of(m, d)
+                members[m] = {"bytes": len(d), "units": u, "unit": kind}
+        except Exception:
+            pass
+        out["members"] = members
+    else:
+        u, kind = units_of(path, data)
+        out["units"], out["unit"] = u, kind
+    return out
+paths = json.loads(sys.argv[1])
+files = []
+for p in paths:
+    if p.endswith("/"):
+        if os.path.isdir(p):
+            files += sorted(os.path.join(p, f) for f in os.listdir(p) if os.path.isfile(os.path.join(p, f)))[:50]
+    else:
+        files.append(p)
+print(json.dumps({f: measure(f) for f in files}))
+'''
+
+
+async def measure(session: Any, paths: list[str]) -> dict[str, Any] | None:
+  """Measures the deliverables in the task container; None if that could not run."""
+  if not paths:
+    return None
+  cmd = (f"python3 -c {shlex.quote(_MEASURE_PY)} {shlex.quote(json.dumps(paths))}")
+  try:
+    res = await session.exec(cmd, 120)
+  except Exception:  # pylint: disable=broad-except
+    return None
+  out = (res.get("output") or "").strip()
+  if res.get("exit_code"):
+    return None
+  try:
+    return json.loads(out[out.index("{"):])
+  except (ValueError, TypeError):
+    return None
+
+
+def is_hard(loss: str) -> bool:
+  """Missing files/members and lost table rows are reverted at exit; shorter prose only warns."""
+  return loss.endswith("missing") or "(it existed in the kept version)" in loss or " rows" in loss
+
+
+def _lost(good: dict[str, Any], now: dict[str, Any], label: str) -> str:
+  g_units, n_units = good.get("units"), now.get("units")
+  if isinstance(g_units, int) and isinstance(n_units, int):
+    if n_units < g_units * SHRINK_FRACTION and g_units - n_units >= MIN_LOSS:
+      return f"{label}: {g_units} -> {n_units} {good.get('unit') or 'units'}"
+    return ""
+  g_b, n_b = good.get("bytes") or 0, now.get("bytes") or 0
+  if g_b >= 2000 and n_b < g_b * 0.5:
+    return f"{label}: {g_b} -> {n_b} bytes"
+  return ""
+
+
+def compare(good: dict[str, Any], now: dict[str, Any]) -> list[str]:
+  """Lists what the current deliverables lost against the kept ones (empty if nothing)."""
+  out: list[str] = []
+  for path, g in (good or {}).items():
+    if not g.get("exists"):
+      continue
+    n = (now or {}).get(path) or {"exists": False}
+    if not n.get("exists"):
+      out.append(f"{path}: missing (it existed in the kept version)")
+      continue
+    if "members" in g:
+      nm = n.get("members") or {}
+      for m, gm in g["members"].items():
+        if m not in nm:
+          out.append(f"{path} member {m}: missing")
+        else:
+          lost = _lost(gm, nm[m], f"{path} member {m}")
+          if lost:
+            out.append(lost)
+    else:
+      lost = _lost(g, n, path)
+      if lost:
+        out.append(lost)
+  return out
+
+
+def _files(measures: dict[str, Any]) -> list[str]:
+  return [p for p, m in (measures or {}).items() if m.get("exists")]
+
+
+async def keep(session: Any, measures: dict[str, Any]) -> bool:
+  """Copies the measured deliverables to KEEP_DIR, replacing the previous copy."""
+  files = _files(measures)
+  if not files:
+    return False
+  rel = " ".join(shlex.quote(p.lstrip("/")) for p in files)
+  res = await session.exec(
+      f"rm -rf {KEEP_DIR}.new && mkdir -p {KEEP_DIR}.new && cd / && cp --parents {rel}"
+      f" {KEEP_DIR}.new/ && rm -rf {KEEP_DIR} && mv {KEEP_DIR}.new {KEEP_DIR}", 120)
+  return not res.get("exit_code")
+
+
+async def restore(session: Any, measures: dict[str, Any]) -> list[str]:
+  """Puts the kept deliverables back; returns the paths restored."""
+  files = _files(measures)
+  if not files:
+    return []
+  rel = " ".join(shlex.quote(p.lstrip("/")) for p in files)
+  res = await session.exec(f"cd {KEEP_DIR} && cp --parents {rel} / && echo ok", 120)
+  return files if (res.get("output") or "").strip().endswith("ok") else []
+
+
+class Keeper:
+  """Per-run state: the kept measures and the turn they were taken at."""
+
+  def __init__(self) -> None:
+    self.good: dict[str, Any] = {}
+    self.good_turn: int = 0
+    self.warned_for: str = ""
+
+  async def after_check(self, agent: Any, expected: list[str], passed: bool) -> str:
+    """Call after each checker run; returns a warning for the model, or ""."""
+    now = await measure(agent.session, expected)
+    if now is None:
+      return ""
+    lost = compare(self.good, now) if self.good else []
+    if lost:
+      key = "|".join(lost)
+      await agent.telemetry.emit("package_regression", turn=agent.turn_count, lost=lost[:8],
+                                 kept_turn=self.good_turn)
+      await agent.session.log(f"keeper: regression vs turn {self.good_turn}: {'; '.join(lost[:4])}")
+      if key == self.warned_for:
+        return ""
+      self.warned_for = key
+      return (
+          f"\n[CONTENT LOST — compared with the deliverables that passed the checker at turn"
+          f" {self.good_turn}, the rebuilt ones have less in them: " + "; ".join(lost[:6]) +
+          ". Restore what was dropped (the earlier version is in " + KEEP_DIR + "), or rebuild"
+          " so nothing is lost. If the run ends like this, the harness ships the earlier"
+          " version.]")
+    if passed:
+      if await keep(agent.session, now):
+        self.good, self.good_turn, self.warned_for = now, agent.turn_count, ""
+        await agent.session.log(f"keeper: kept the deliverables that passed at turn {agent.turn_count}")
+    return ""
+
+  async def at_exit(self, agent: Any, expected: list[str], checker_passed: bool) -> list[str]:
+    """Puts the kept deliverables back if the current ones are missing, failing or poorer."""
+    if not self.good:
+      return []
+    now = await measure(agent.session, expected)
+    if now is None:
+      return []
+    lost = compare(self.good, now)
+    hard = [x for x in lost if is_hard(x)]
+    if not hard and checker_passed:
+      if lost:
+        await agent.session.log(f"keeper: kept the current deliverables despite {'; '.join(lost[:3])}")
+      return []
+    restored = await restore(agent.session, self.good)
+    if restored:
+      why = "; ".join(hard[:4]) if hard else "the checker fails on the current deliverables"
+      await agent.session.log(f"keeper: restored the turn-{self.good_turn} deliverables ({why})")
+      await agent.telemetry.emit("package_restore", turn=agent.turn_count, kept_turn=self.good_turn,
+                                 reason=why[:300], files=restored[:10])
+    return restored

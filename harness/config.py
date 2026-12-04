@@ -278,6 +278,10 @@ FINISH_MARGIN_SEC = 180
 HARD_MAX_TURNS = int(os.environ.get("HARD_MAX_TURNS", "0") or 0)
 TURN_EXTENSION = int(os.environ.get("TURN_EXTENSION", "0") or 0)
 MIN_EXTEND_SEC = int(os.environ.get("MIN_EXTEND_SEC", "300") or 300)
+# Local testing only: end the run after this many seconds (0 = use the task's real limit), so every
+# time-based rule (first draft, budget extension, finish margin, safety net) is exercised in a short
+# run. Never set it in ple-harness/submission.yaml.
+HARNESS_TIME_BUDGET_SEC = int(os.environ.get("HARNESS_TIME_BUDGET_SEC", "0") or 0)
 # First-draft checkpoint: once this share of the time budget has gone, or this many turns, with
 # a required deliverable still missing, the model is told to package a complete rough version now.
 FIRST_DRAFT_FRACTION = float(os.environ.get("FIRST_DRAFT_FRACTION", "0.25") or 0.25)

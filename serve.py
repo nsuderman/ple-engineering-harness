@@ -26,6 +26,7 @@ import posixpath
 import re
 import shlex
 import sys
+import time
 from typing import Any
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -54,6 +55,7 @@ from harness.config import (
     FIRST_DRAFT_TURN,
     HARD_MAX_TURNS,
     HARNESS_EFFORT,
+    HARNESS_TIME_BUDGET_SEC,
     KEEP_FULL_TOOL_RESULTS,
     KEEP_RECENT_RESULTS,
     MAX_TOOLS,
@@ -779,7 +781,9 @@ class Agent:
     """
     if not missing_now or left is None or self.stall_rescues >= STALL_RESCUES:
       return False
-    if left < self.finish_margin + 600:
+    # keep enough time to act on the rescue: 10% of the run, between 2 and 10 minutes
+    need = max(120.0, min(600.0, 0.10 * (self.run_start_left or 6000.0)))
+    if left < self.finish_margin + need:
       return False
     self.stall_rescues += 1
     stalled = self.turns_since_write
@@ -1585,6 +1589,15 @@ async def solve(session: taskbridge.Session) -> str:
       f" {len(session.mcp_servers)} MCP server(s)",
       file=sys.stderr,
   )
+  if HARNESS_TIME_BUDGET_SEC > 0:
+    capped = time.monotonic() + HARNESS_TIME_BUDGET_SEC
+    if session.deadline is None or capped < session.deadline:
+      session.deadline = capped
+      print(
+          f"task: local time budget {HARNESS_TIME_BUDGET_SEC}s"
+          " (HARNESS_TIME_BUDGET_SEC) replaces the task's limit",
+          file=sys.stderr,
+      )
   agent = Agent(session)
   try:
     return await agent.run()

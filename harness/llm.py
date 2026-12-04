@@ -595,6 +595,8 @@ class LLMRuntime:
   def __init__(self, client: openai.AsyncOpenAI | None = None):
     self.client = client if client is not None else create_client()
     self.prompt_tokens = 0
+    self.cache_prompt_tokens = 0  # prompt and cached tokens of calls that reported usage
+    self.cache_hit_tokens = 0
     self.output_ceiling = DEFAULT_MAX_OUTPUT_TOKENS
     self.context_window: int | None = None
     self.max_output = self.output_ceiling
@@ -1473,6 +1475,15 @@ class LLMRuntime:
         else max(MIN_OUTPUT, min(self.output_ceiling, room))
     )
 
+  def prefix_cache_active(self) -> bool:
+    """True once the provider serves most prompt tokens from its prefix cache.
+
+    Then every edit to old history costs a full-price resend of the whole prompt (seen with
+    Gemini: one trim turned a 79k-token call from 95% cached to 4%), so history is left alone
+    until it must shrink.
+    """
+    return self.cache_prompt_tokens >= 20000 and self.cache_hit_tokens >= 0.5 * self.cache_prompt_tokens
+
   def compact_at(self) -> int:
     """Returns the prompt token threshold at which to trigger compaction."""
     if not self.context_window:
@@ -1502,6 +1513,8 @@ class LLMRuntime:
         )
         or 0
     )
+    self.cache_prompt_tokens += usage.prompt_tokens or 0
+    self.cache_hit_tokens += cached
     await session.usage(
         config.MODEL,
         usage.prompt_tokens or 0,

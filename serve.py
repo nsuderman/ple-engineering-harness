@@ -757,8 +757,14 @@ class Agent:
           blocked_count=self.blocked_count,
       )
       if (
-          (self.turn_count >= 20 and self.turn_count % 20 == 0)
-          or self.prompt_tokens > int(self.llm.compact_at() * 0.85)
+          # Trims only pay off without a provider prefix cache. With one, each trim makes the
+          # next call resend the whole prompt at full price (about 9x the cached rate) to save a
+          # few thousand cached tokens per later call; compaction at compact_at() bounds the size.
+          not self.llm.prefix_cache_active()
+          and (
+              (self.turn_count >= 20 and self.turn_count % 20 == 0)
+              or self.prompt_tokens > int(self.llm.compact_at() * 0.85)
+          )
       ):
         trimmed = self.trim_old_tool_outputs()
         if trimmed:

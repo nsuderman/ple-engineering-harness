@@ -41,6 +41,7 @@ from harness import checker as checker_mod
 from harness import docx_writer
 from harness import fulltext
 from harness import images
+from harness import checkpoint
 from harness.agents import (
     MCP_CATALOG,
     MCP_DIRECT,
@@ -283,88 +284,92 @@ class Agent:
     # Deliverables that already exist now (a stub to replace) count as missing until they change.
     await self.guardrails.record_baseline(self.session, self.expected_deliverables())
     await self.session.log(f"deliverables: {json.dumps(self.expected_deliverables())[:400]}")
-    audit_brief = ""
-    if PARALLEL_AUDIT_WORKERS > 0 and (left is None or left > 900):
-      (
-          audit_brief,
-          self.installed_packages,
-          self.missing_packages,
+    await checkpoint.mark_start(self.session)
+    resumed = await checkpoint.maybe_resume(self)  # development only; off unless set
+    if not resumed:
+      audit_brief = ""
+      if PARALLEL_AUDIT_WORKERS > 0 and (left is None or left > 900):
+        (
+            audit_brief,
+            self.installed_packages,
+            self.missing_packages,
+            self.task_md_brief,
+        ) = await self.vault.parallel_audit(
+            self.llm,
+            self.finish_margin,
+            self.expected_deliverables(),
+            self.remedy,
+        )
+      ft_res = await fulltext.build_fulltext(self.session, FULLTEXT_BUDGET_SEC)
+      await self.session.log(f"fulltext: {json.dumps(ft_res)[:300]}")
+      await self.telemetry.emit("fulltext", **{k: v for k, v in ft_res.items() if k != "error"},
+                                error=ft_res.get("error", ""))
+      self.task_mode = TASK_MODE if TASK_MODE in ("calc", "document") else detect_task_mode(
+          self.expected_deliverables(), self.session.instruction or "", len(self.mcp))
+      await self.session.log(f"task mode: {self.task_mode}")
+      initial_user = self.session.instruction
+      if audit_brief:
+        initial_user = f"{initial_user}\n\n{audit_brief}"
+      if ft_res.get("not_indexed_count"):
+        listed = ft_res.get("not_indexed") or []
+        more = ft_res["not_indexed_count"] - len(listed)
+        initial_user += (
+            f"\n\n[Files not in the text index: {ft_res['not_indexed_count']}"
+            f" ({ft_res.get('images', 0)} images). Open them with view_image (images, drawing"
+            " sheets, PDF pages) or bash: " + ", ".join(listed)
+            + (f", and {more} more in /tmp/_ple_vault/fulltext/NOT_INDEXED.txt" if more > 0 else "")
+            + "]")
+      step1_banner = await self.workflow.init_state(
+          self.session,
+          self.project_dir,
           self.task_md_brief,
-      ) = await self.vault.parallel_audit(
-          self.llm,
-          self.finish_margin,
           self.expected_deliverables(),
-          self.remedy,
+          instruction_text=self.session.instruction or "",
+          mode=self.task_mode,
       )
-    ft_res = await fulltext.build_fulltext(self.session, FULLTEXT_BUDGET_SEC)
-    await self.session.log(f"fulltext: {json.dumps(ft_res)[:300]}")
-    await self.telemetry.emit("fulltext", **{k: v for k, v in ft_res.items() if k != "error"},
-                              error=ft_res.get("error", ""))
-    self.task_mode = TASK_MODE if TASK_MODE in ("calc", "document") else detect_task_mode(
-        self.expected_deliverables(), self.session.instruction or "", len(self.mcp))
-    await self.session.log(f"task mode: {self.task_mode}")
-    initial_user = self.session.instruction
-    if audit_brief:
-      initial_user = f"{initial_user}\n\n{audit_brief}"
-    if ft_res.get("not_indexed_count"):
-      listed = ft_res.get("not_indexed") or []
-      more = ft_res["not_indexed_count"] - len(listed)
-      initial_user += (
-          f"\n\n[Files not in the text index: {ft_res['not_indexed_count']}"
-          f" ({ft_res.get('images', 0)} images). Open them with view_image (images, drawing"
-          " sheets, PDF pages) or bash: " + ", ".join(listed)
-          + (f", and {more} more in /tmp/_ple_vault/fulltext/NOT_INDEXED.txt" if more > 0 else "")
-          + "]")
-    step1_banner = await self.workflow.init_state(
-        self.session,
-        self.project_dir,
-        self.task_md_brief,
-        self.expected_deliverables(),
-        instruction_text=self.session.instruction or "",
-        mode=self.task_mode,
-    )
-    if step1_banner:
-      initial_user = f"{initial_user}\n\n{step1_banner}"
+      if step1_banner:
+        initial_user = f"{initial_user}\n\n{step1_banner}"
 
-    env_pkg_text = format_env_packages(
-        self.installed_packages, self.missing_packages
-    )
-    self.messages = [
-        {
-            "role": "system",
-            "content": SYSTEM.format(
-                workdir=self.project_dir,
-                mcp=mcp,
-                minutes=int(left / 60) if left else "unlimited",
-                env_packages=env_pkg_text,
-                worker_tools=", parallel_workers" if PARALLEL_WORKERS else "",
-                image_tools=", view_image" if self.vision else "",
-                workflow_block=(
-                    WORKFLOW_DOCUMENT if self.task_mode == "document" else WORKFLOW_CALC
-                ),
-            ),
-        },
-        {"role": "user", "content": initial_user},
-    ]
+      env_pkg_text = format_env_packages(
+          self.installed_packages, self.missing_packages
+      )
+      self.messages = [
+          {
+              "role": "system",
+              "content": SYSTEM.format(
+                  workdir=self.project_dir,
+                  mcp=mcp,
+                  minutes=int(left / 60) if left else "unlimited",
+                  env_packages=env_pkg_text,
+                  worker_tools=", parallel_workers" if PARALLEL_WORKERS else "",
+                  image_tools=", view_image" if self.vision else "",
+                  workflow_block=(
+                      WORKFLOW_DOCUMENT if self.task_mode == "document" else WORKFLOW_CALC
+                  ),
+              ),
+          },
+          {"role": "user", "content": initial_user},
+      ]
+      self.last_disk_fp = await self.guardrails.workspace_fingerprint(
+          self.session, self.project_dir, self.last_disk_fp
+      )
+      await self.telemetry.emit(
+          "run_start",
+          effort=HARNESS_EFFORT,
+          reasoning=EFFORT,
+          max_turns=MAX_TURNS,
+          hard_max_turns=HARD_MAX_TURNS,
+          stall_warn=STALL_WARN_TURNS,
+          stall_gate=STALL_GATE_TURNS,
+          stall_stop=STALL_STOP_TURNS,
+          model=MODEL,
+          expected=self.expected_deliverables(),
+          task_mode=self.task_mode,
+          parallel_workers=PARALLEL_WORKERS,
+      )
+
     nudges, head, force_no_think_next = 0, "", False
-    self.last_disk_fp = await self.guardrails.workspace_fingerprint(
-        self.session, self.project_dir, self.last_disk_fp
-    )
-    await self.telemetry.emit(
-        "run_start",
-        effort=HARNESS_EFFORT,
-        reasoning=EFFORT,
-        max_turns=MAX_TURNS,
-        hard_max_turns=HARD_MAX_TURNS,
-        stall_warn=STALL_WARN_TURNS,
-        stall_gate=STALL_GATE_TURNS,
-        stall_stop=STALL_STOP_TURNS,
-        model=MODEL,
-        expected=self.expected_deliverables(),
-        task_mode=self.task_mode,
-        parallel_workers=PARALLEL_WORKERS,
-    )
-
+    self._ckpt_step = self.workflow.current_step if self.workflow.enabled else ""
     while True:
       self.turn_count += 1
       self._wrote_this_turn = False
@@ -666,6 +671,9 @@ class Agent:
       )
       if workflow_note:
         self.messages[-1]["content"] += f"\n{workflow_note}"
+      if checkpoint.CHECKPOINT and self.workflow.enabled and self.workflow.current_step != self._ckpt_step:
+        self._ckpt_step = self.workflow.current_step
+        await checkpoint.save(self, self._ckpt_step)  # development only (HARNESS_CHECKPOINT=1)
       self.current_phase = self.guardrails.infer_phase(
           self.turn_count,
           self.wrote_files,

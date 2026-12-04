@@ -27,6 +27,38 @@ from harness.config import (
 # skips the workers, to measure what the briefs are worth against their time and tokens.
 VAULT_BRIEFS = os.environ.get("VAULT_BRIEFS", "1").strip().lower() not in ("0", "false", "no", "off")
 
+# Development only: reuse turn-0 brief texts between test runs of the same task. With
+# HARNESS_CHECKPOINT=1 each worker reply is saved under /logs/artifacts/ple_ckpt/brief_cache/
+# (keyed by a hash of its prompts); HARNESS_BRIEF_CACHE_DIR (relative to the entry folder)
+# points at saved replies to reuse. Same documents and code give the same prompts.
+_BRIEF_CACHE_DIR = os.environ.get("HARNESS_BRIEF_CACHE_DIR", "").strip()
+if _BRIEF_CACHE_DIR and not os.path.isabs(_BRIEF_CACHE_DIR):
+  _BRIEF_CACHE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), _BRIEF_CACHE_DIR)
+_BRIEF_CACHE_SAVE = os.environ.get("HARNESS_CHECKPOINT", "0").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _brief_cache(call: Any, session: Any) -> Any:
+  if not (_BRIEF_CACHE_DIR or _BRIEF_CACHE_SAVE):
+    return call
+  import hashlib  # pylint: disable=import-outside-toplevel
+
+  async def cached(sess: Any, system: str, prompt: str, *args: Any, **kwargs: Any) -> str:
+    key = hashlib.sha256((system + "\0" + prompt).encode("utf-8")).hexdigest()[:24]
+    path = os.path.join(_BRIEF_CACHE_DIR, f"{key}.txt") if _BRIEF_CACHE_DIR else ""
+    if path and os.path.isfile(path):
+      with open(path, encoding="utf-8") as f:
+        await session.log(f"brief cache: reused {key}")
+        return f.read()
+    text = await call(sess, system, prompt, *args, **kwargs)
+    if _BRIEF_CACHE_SAVE and text:
+      try:
+        await session.write_file(f"/logs/artifacts/ple_ckpt/brief_cache/{key}.txt", text)
+      except Exception:  # pylint: disable=broad-except
+        pass
+    return text
+
+  return cached
+
 _AGENT_PREAMBLE_RE = re.compile(
     r"^\s*(?:i(?:'|\s*wi)?ll\s+(?:start|begin|first|read|explore|inspect|check|look|run|analyze)"
     r"|let\s+me\s+(?:start|read|explore|inspect|check|look|begin|first)"
@@ -1093,6 +1125,7 @@ class VaultManager:
   ) -> tuple[str, list[str], list[str], str]:
     """Builds the Obsidian Project Vault and runs cluster + Circle-Back audits."""
     t0 = time.monotonic()
+    call_worker = _brief_cache(llm.call_worker, self.session)  # dev-only reuse (off unless set)
     b64 = base64.b64encode(_AUDIT_EXTRACT_SCRIPT.encode("utf-8")).decode(
         "ascii"
     )
@@ -1301,7 +1334,7 @@ class VaultManager:
     briefs = list(
         await asyncio.gather(
             *(
-                llm.call_worker(
+                call_worker(
                     self.session,
                     AUDIT_SYSTEM,
                     p,
@@ -1328,7 +1361,7 @@ class VaultManager:
       degenerate_retries += len(retry_indices)
       retried = await asyncio.gather(
           *(
-              llm.call_worker(
+              call_worker(
                   self.session,
                   AUDIT_SYSTEM,
                   (
@@ -1404,7 +1437,7 @@ class VaultManager:
           " Do NOT say you will read files or begin working. Begin immediately"
           " with:\n### 1. GOVERNING VS SUPERSEDED CONFLICTS"
       )
-      reconciled = await llm.call_worker(
+      reconciled = await call_worker(
           self.session,
           RECONCILE_SYSTEM,
           reconcile_prompt,
@@ -1417,7 +1450,7 @@ class VaultManager:
       )
       if _is_degenerate_audit_reply(reconciled, min_chars=350):
         degenerate_retries += 1
-        retry_reconcile = await llm.call_worker(
+        retry_reconcile = await call_worker(
             self.session,
             RECONCILE_SYSTEM,
             (

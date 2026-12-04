@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Slim TaskBridge entrypoint and Lead Architect orchestration loop (v11.4.1)."""
+"""Slim TaskBridge entrypoint and Lead Architect orchestration loop (v11.5)."""
 
 from __future__ import annotations
 
@@ -49,23 +49,31 @@ from harness.config import (
     DIRECT_MCP_CHARS,
     EFFORT,
     FINISH_MARGIN_SEC,
+    FIRST_DRAFT_FRACTION,
+    FIRST_DRAFT_REPEAT_TURNS,
+    FIRST_DRAFT_TURN,
+    HARD_MAX_TURNS,
     HARNESS_EFFORT,
     KEEP_FULL_TOOL_RESULTS,
     KEEP_RECENT_RESULTS,
     MAX_TOOLS,
     MAX_TURNS,
+    MIN_EXTEND_SEC,
     MIN_OUTPUT,
     MODEL,
     PARALLEL_AUDIT_WORKERS,
     STALL_GATE_TURNS,
+    STALL_RESCUES,
     STALL_STOP_TURNS,
     STALL_WARN_TURNS,
     TOOL_RESULT_CHARS,
+    TURN_EXTENSION,
     TRIM_TOOL_RESULT_CHARS,
     UNREAD_KEEP,
     resolve_effort_profile,
 )
 from harness.guardrails import Guardrails, is_scratch_extract_file
+from harness import safety_net
 from harness.llm import (
     CutOff,
     LLMRuntime,
@@ -150,6 +158,13 @@ class Agent:
     self.auditor_ran: bool = False
     self.audit_rounds: int = 0
     self.last_audit_verdict: str = ""
+    # Time-based run length (see config: HARD_MAX_TURNS / TURN_EXTENSION).
+    self.turn_budget: int = MAX_TURNS
+    self.budget_extensions: int = 0
+    self.run_start_left: float | None = None
+    self.first_draft_notices: int = 0
+    self.last_first_draft_turn: int = -999
+    self.stall_rescues: int = 0
 
   @property
   def prompt_tokens(self) -> int:
@@ -207,6 +222,7 @@ class Agent:
     """Runs the Lead Architect tool-calling loop until completion."""
     mcp = await self.connect_mcp()
     left = self.session.time_left()
+    self.run_start_left = left
     self.finish_margin = (
         FINISH_MARGIN_SEC
         if left is None
@@ -269,6 +285,7 @@ class Agent:
         effort=HARNESS_EFFORT,
         reasoning=EFFORT,
         max_turns=MAX_TURNS,
+        hard_max_turns=HARD_MAX_TURNS,
         stall_warn=STALL_WARN_TURNS,
         stall_gate=STALL_GATE_TURNS,
         stall_stop=STALL_STOP_TURNS,
@@ -279,17 +296,20 @@ class Agent:
     while True:
       self.turn_count += 1
       self._wrote_this_turn = False
-      if self.turn_count > MAX_TURNS:
-        await self.session.log(f"stop: reached MAX_TURNS ({MAX_TURNS})")
+      if (
+          self.turn_count > self.turn_budget
+          and not await self.extend_turn_budget()
+      ):
+        await self.session.log(f"stop: reached turn budget ({self.turn_budget})")
         await self.telemetry.emit(
             "stop",
             reason="max_turns",
-            turn=min(self.turn_count, MAX_TURNS),
+            turn=min(self.turn_count, self.turn_budget),
             phase=self.current_phase,
             wrote_count=len(self.wrote_files),
             turns_since_write=self.turns_since_write,
         )
-        return await self.finish(f"Reached the {MAX_TURNS}-turn budget.")
+        return await self.finish(f"Reached the {self.turn_budget}-turn budget.")
       left = self.session.time_left()
       if left is not None and left < self.finish_margin:
         await self.telemetry.emit(
@@ -492,7 +512,7 @@ class Agent:
             self.recent_actions.clear()
 
       left = self.session.time_left()
-      budget = f"Turn {self.turn_count}/{MAX_TURNS}"
+      budget = f"Turn {self.turn_count}/{self.turn_budget}"
       if left is not None:
         budget += f" | {int(left // 60)} min left"
       self.messages[-1]["content"] += f"\n[{budget}]"
@@ -540,7 +560,7 @@ class Agent:
               )
             if (
                 self.audit_rounds == 0
-                and (MAX_TURNS - self.turn_count) >= 4
+                and (self.turn_budget - self.turn_count) >= 4
                 and (left is None or left > max(self.finish_margin + 240, 600))
                 and bool(self.task_md_brief)
             ):
@@ -551,22 +571,22 @@ class Agent:
                 self._last_audited_deliv_fp = deliv_fp
               self.messages[-1]["content"] += "\n" + audit_res["formatted_feedback"]
       if (
-          self.turn_count == max(1, MAX_TURNS - 4)
+          self.turn_count == max(1, self.turn_budget - 4)
           and expected
           and not missing_now
           and (not self.auditor_ran or self._deliverables_dirty)
       ):
         self.messages[-1]["content"] += (
-            f"\n[PRE-FINISH AUDIT REMINDER — Turn {self.turn_count}/{MAX_TURNS}:"
+            f"\n[PRE-FINISH AUDIT REMINDER — Turn {self.turn_count}/{self.turn_budget}:"
             " Fix any remaining defects now (and execute updated scripts via"
             " bash), or reply without calling tools on the next turn so the"
-            " independent audit gate runs before MAX_TURNS.]"
+            " independent audit gate runs before the turn budget ends.]"
         )
       workflow_note = await self.workflow.sync_after_turn(
           self.session,
           self.project_dir,
           turn_count=self.turn_count,
-          max_turns=MAX_TURNS,
+          max_turns=self.turn_budget,
           tools_used=[c["name"] for c in reply.calls.values()],
           wrote_this_turn=self._wrote_this_turn,
           missing_deliverables=missing_now,
@@ -589,7 +609,12 @@ class Agent:
           self.verification_passes,
       )
 
-      if self.turns_since_write >= STALL_STOP_TURNS:
+      if (
+          self.turns_since_write >= STALL_STOP_TURNS
+          and self.stall_rescue(left, missing_now)
+      ):
+        pass
+      elif self.turns_since_write >= STALL_STOP_TURNS:
         await self.session.log(
             f"stop: stalled {self.turns_since_write} turns with no disk"
             " progress"
@@ -625,7 +650,7 @@ class Agent:
 
       notices, gate_update = self.guardrails.pacing_notices(
           self.turn_count,
-          MAX_TURNS,
+          self.turn_budget,
           self.wrote_files,
           missing_now,
           self.expected_deliverables(),
@@ -640,6 +665,9 @@ class Agent:
         self.gate_read_only = gate_update
       for notice in notices:
         self.messages[-1]["content"] += f"\n{notice}"
+      draft_notice = self.first_draft_notice(left, missing_now, expected)
+      if draft_notice:
+        self.messages[-1]["content"] += f"\n{draft_notice}"
 
       await self.telemetry.emit(
           "turn_end",
@@ -669,8 +697,153 @@ class Agent:
       if self.prompt_tokens > self.llm.compact_at():
         await self.compact()
 
+  async def package_safety_net(self, reason: str) -> list[dict[str, Any]]:
+    """Builds or refreshes zip deliverables from the files beside them; never raises."""
+    try:
+      results = await safety_net.package_deliverables(
+          self.session, self.expected_deliverables(), reason=reason
+      )
+      if results:
+        await self.telemetry.emit(
+            "safety_net",
+            reason=reason,
+            turn=self.turn_count,
+            actions=[r.get("action") for r in results],
+        )
+      return results
+    except Exception as exc:  # pylint: disable=broad-except
+      try:
+        await self.session.log(f"safety_net[{reason}]: failed: {exc!r}"[:400])
+      except Exception:  # pylint: disable=broad-except
+        pass
+      return []
+
+  async def extend_turn_budget(self) -> bool:
+    """Extends the turn budget while the task's time limit leaves room to work.
+
+    Returns:
+      True if the budget was extended and the run should continue.
+    """
+    left = self.session.time_left()
+    if left is None:  # no deadline: keep the fixed budget so the run ends
+      return False
+    if left < self.finish_margin + MIN_EXTEND_SEC:
+      return False
+    step = TURN_EXTENSION if TURN_EXTENSION > 0 else max(10, MAX_TURNS // 2)
+    new_budget = self.turn_budget + step
+    if HARD_MAX_TURNS > 0:
+      new_budget = min(new_budget, HARD_MAX_TURNS)
+    if new_budget < self.turn_count:
+      return False
+    self.turn_budget = new_budget
+    self.budget_extensions += 1
+    await self.session.log(
+        f"budget: extended to {self.turn_budget} turns"
+        f" (#{self.budget_extensions}, {int(left // 60)} min left)"
+    )
+    await self.telemetry.emit(
+        "budget_extend",
+        turn=self.turn_count,
+        new_budget=self.turn_budget,
+        extensions=self.budget_extensions,
+        seconds_left=int(left),
+    )
+    missing = await self.missing_deliverables()
+    if missing:
+      todo = (
+          "Required deliverable(s) are still missing on disk: "
+          + ", ".join(missing)
+          + ". Produce a complete first version of every one of them now"
+          " (best current values; refine afterwards)."
+      )
+    else:
+      todo = (
+          "Keep improving the deliverables on disk: fix defects, tighten the"
+          " numbers, complete every table or register the task asks for,"
+          " then re-run your scripts so the packaged files reflect the"
+          " latest work."
+      )
+    if self.messages and isinstance(self.messages[-1].get("content"), str):
+      self.messages[-1]["content"] += (
+          f"\n[TURN BUDGET EXTENDED — {int(left // 60)} min of the task's time"
+          f" limit remain, so the run continues to turn {self.turn_budget}."
+          f" {todo}]"
+      )
+    return True
+
+  def stall_rescue(self, left: float | None, missing_now: list[str]) -> bool:
+    """Keeps a stalled run going while a deliverable is missing and time is left.
+
+    Returns:
+      True if the stall was handled and the run should continue.
+    """
+    if not missing_now or left is None or self.stall_rescues >= STALL_RESCUES:
+      return False
+    if left < self.finish_margin + 600:
+      return False
+    self.stall_rescues += 1
+    stalled = self.turns_since_write
+    self.turns_since_write = STALL_GATE_TURNS
+    self.gate_read_only = True
+    self.messages[-1]["content"] += (
+        f"\n[STALL RESCUE {self.stall_rescues}/{STALL_RESCUES} — {stalled}"
+        " turns without writing a file, and required deliverable(s) are"
+        f" missing: {', '.join(missing_now)}. The run continues while time"
+        " remains, but exploration stays locked. Write ONE script that"
+        " produces a complete first version of every missing deliverable from"
+        " what you already know, run it, and package the result at the exact"
+        " required path(s) now.]"
+    )
+    return True
+
+  def first_draft_notice(
+      self, left: float | None, missing_now: list[str], expected: list[str]
+  ) -> str:
+    """Returns the first-draft checkpoint notice when one is due, else ""."""
+    if not expected or not missing_now:
+      return ""
+    due = self.turn_count >= FIRST_DRAFT_TURN
+    elapsed_min = None
+    if left is not None and self.run_start_left:
+      elapsed = self.run_start_left - left
+      elapsed_min = int(elapsed // 60)
+      due = due or elapsed >= FIRST_DRAFT_FRACTION * self.run_start_left
+    if not due:
+      return ""
+    if self.turn_count - self.last_first_draft_turn < FIRST_DRAFT_REPEAT_TURNS:
+      return ""
+    self.first_draft_notices += 1
+    self.last_first_draft_turn = self.turn_count
+    if self.first_draft_notices >= 2:
+      self.gate_read_only = True  # cleared by the next write
+    when = f"turn {self.turn_count}" + (
+        f", {elapsed_min} min in" if elapsed_min is not None else ""
+    )
+    return (
+        f"[FIRST-DRAFT CHECKPOINT #{self.first_draft_notices} ({when}) — no"
+        f" complete deliverable is on disk yet: {', '.join(missing_now)}. A"
+        " run that ends without the file scores 0, while an imperfect but"
+        " complete version earns partial credit. Pause the current step and,"
+        " within the next 2-3 turns: (1) write ONE script (for example"
+        " `build_deliverables.py`) that produces EVERY required file with your"
+        " best current values (estimates are fine where the analysis is"
+        " unfinished; say so in the basis or notes document); (2) fill every"
+        " table, list or register the task asks for with ALL items you have"
+        " identified so far, since a near-empty one usually fails its whole"
+        " check; (3) run it and package the result at the exact required"
+        " path(s). Then keep improving, re-running the same script after each"
+        " improvement so the package stays current."
+        + (
+            " Exploration is locked until you write files."
+            if self.first_draft_notices >= 2
+            else ""
+        )
+        + "]"
+    )
+
   async def finish(self, why: str) -> str:
     """Prompts the model for a final summary without tools when budget ends."""
+    await self.package_safety_net("finish")
     summary = ""
     try:
       _, summary = await auditor.inspect_deliverables(
@@ -861,7 +1034,7 @@ class Agent:
           args,
           gate_read_only=self.gate_read_only,
           turn_count=self.turn_count,
-          max_turns=MAX_TURNS,
+          max_turns=self.turn_budget,
           missing_now=missing_now,
           wrote_files=self.wrote_files,
           recent_actions=self.recent_actions,
@@ -884,7 +1057,7 @@ class Agent:
           name,
           args,
           path_resolver=self.path,
-          max_turns=MAX_TURNS,
+          max_turns=self.turn_budget,
       )
       if not wf_ok and wf_msg:
         self.blocked_count += 1
@@ -960,7 +1133,7 @@ class Agent:
           self.verified_since_last_write = False
           if is_scratch_extract_file(written_path):
             self.scratch_scripts_written += 1
-            half_turns = max(1, int(MAX_TURNS * 0.50))
+            half_turns = max(1, int(self.turn_budget * 0.50))
             if (
                 self.scratch_scripts_written <= 2
                 and self.turn_count < half_turns
@@ -1412,7 +1585,11 @@ async def solve(session: taskbridge.Session) -> str:
       f" {len(session.mcp_servers)} MCP server(s)",
       file=sys.stderr,
   )
-  return await Agent(session).run()
+  agent = Agent(session)
+  try:
+    return await agent.run()
+  finally:
+    await agent.package_safety_net("exit")
 
 
 if __name__ == "__main__":

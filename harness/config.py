@@ -272,6 +272,20 @@ KEEP_FULL_TOOL_RESULTS = 6
 TRIM_TOOL_RESULT_CHARS = 1800
 PARALLEL_AUDIT_WORKERS = int(os.environ.get("PARALLEL_AUDIT_WORKERS", "4"))
 FINISH_MARGIN_SEC = 180
+# The task's time limit, not MAX_TURNS, ends a run: when the turn budget runs out while time is
+# left, it is extended by TURN_EXTENSION turns (default MAX_TURNS // 2, at least 10). MAX_TURNS still
+# paces the workflow and notices. HARD_MAX_TURNS > 0 restores a hard cap (for quick local tests).
+HARD_MAX_TURNS = int(os.environ.get("HARD_MAX_TURNS", "0") or 0)
+TURN_EXTENSION = int(os.environ.get("TURN_EXTENSION", "0") or 0)
+MIN_EXTEND_SEC = int(os.environ.get("MIN_EXTEND_SEC", "300") or 300)
+# First-draft checkpoint: once this share of the time budget has gone, or this many turns, with
+# a required deliverable still missing, the model is told to package a complete rough version now.
+FIRST_DRAFT_FRACTION = float(os.environ.get("FIRST_DRAFT_FRACTION", "0.25") or 0.25)
+FIRST_DRAFT_TURN = int(os.environ.get("FIRST_DRAFT_TURN", "30") or 30)
+FIRST_DRAFT_REPEAT_TURNS = int(os.environ.get("FIRST_DRAFT_REPEAT_TURNS", "6") or 6)
+# With a required deliverable missing and time left, a stall resets the read-only gate instead of
+# ending the run, up to this many times.
+STALL_RESCUES = int(os.environ.get("STALL_RESCUES", "3") or 3)
 MAX_TURNS = _PROFILE["max_turns"]
 STALL_WARN_TURNS = _PROFILE["stall_warn_turns"]
 STALL_GATE_TURNS = _PROFILE["stall_gate_turns"]

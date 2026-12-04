@@ -1066,7 +1066,7 @@ async def run_pre_finish_review(
   need_audit = (
       (not getattr(agent, "auditor_ran", False) or getattr(agent, "_deliverables_dirty", False))
       and getattr(agent, "audit_rounds", 0) < AUDITOR_MAX_ROUNDS
-      and (MAX_TURNS - agent.turn_count) >= 2
+      and (getattr(agent, "turn_budget", MAX_TURNS) - agent.turn_count) >= 2
       and (left is None or left > max(agent.finish_margin + 240, 600))
       and (bool(agent.task_md_brief) or bool(expected))
       and (bool(expected) or bool(agent.wrote_files))

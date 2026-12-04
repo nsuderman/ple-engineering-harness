@@ -373,6 +373,10 @@ def marked(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
               "cache_control": {"type": "ephemeral"},
           }],
       }
+    elif isinstance(content, list) and content:
+      parts = [dict(p) for p in content]
+      parts[-1]["cache_control"] = {"type": "ephemeral"}
+      out[i] = {**m, "content": parts}
     else:
       out[i] = {**m, "cache_control": {"type": "ephemeral"}}
   return out
@@ -389,7 +393,15 @@ def response_input(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
           "output": m["content"],
       })
     elif m["role"] != "assistant":
-      items.append({"role": m["role"], "content": m["content"]})
+      content = m["content"]
+      if isinstance(content, list):  # text and pictures (T-019)
+        content = [
+            {"type": "input_image", "image_url": p["image_url"]["url"]}
+            if p.get("type") == "image_url"
+            else {"type": "input_text", "text": p.get("text", "")}
+            for p in content
+        ]
+      items.append({"role": m["role"], "content": content})
     elif "output_items" in m:
       calls = iter(m.get("tool_calls") or [])
       for item in m["output_items"]:

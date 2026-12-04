@@ -368,7 +368,7 @@ class Guardrails:
     if gate_read_only:
       allowed = name in ("write_file", "edit_file", "vault_tag", "load_skill",
                          "run_auditor", "clause_search")
-      if name == "read_file" and isinstance(args, dict):
+      if name in ("read_file", "view_image") and isinstance(args, dict):
         resolved = path_resolver(str(args.get("path", "")))
         allowed = resolved in wrote_files or resolved in _VAULT_LEDGER_PATHS
       elif name == "bash":
@@ -407,6 +407,9 @@ class Guardrails:
     sig: tuple[str, str] | None = None
     if name == "read_file" and isinstance(args, dict):
       sig = ("read_file", path_resolver(str(args.get("path", ""))))
+    elif name == "view_image" and isinstance(args, dict):
+      sig = ("view_image", json.dumps([path_resolver(str(args.get("path", ""))), args.get("page"),
+                                       args.get("region")], default=str))
     elif name == "bash" and isinstance(args, dict):
       sig = ("bash", " ".join(str(args.get("command", "")).split())[:200])
     elif name in ("vault_search", "clause_search") and isinstance(args, dict):

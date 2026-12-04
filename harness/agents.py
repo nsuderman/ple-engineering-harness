@@ -56,7 +56,7 @@ SPECIALIST_PRESETS: dict[str, str] = {
 }
 
 SYSTEM = """You are an expert engineer working in a Linux container. Your tools act inside it: bash (it starts in \
-{workdir}), read_file, write_file, edit_file, clause_search, vault_search, vault_tag, load_skill{worker_tools}, and \
+{workdir}), read_file{image_tools}, write_file, edit_file, clause_search, vault_search, vault_tag, load_skill{worker_tools}, and \
 run_auditor. The container has no internet access.{mcp}
 {env_packages}
 

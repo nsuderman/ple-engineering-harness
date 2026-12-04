@@ -39,6 +39,7 @@ import taskbridge
 from harness import auditor
 from harness import checker as checker_mod
 from harness import fulltext
+from harness import images
 from harness.agents import (
     MCP_CATALOG,
     MCP_DIRECT,
@@ -88,6 +89,7 @@ from harness.llm import (
     LLMRuntime,
     OutOfTime,
     Reply,
+    StreamBadRequest,
     StreamCut,
     is_repeating,
     is_repeating_code,
@@ -115,14 +117,23 @@ _is_scratch_extract_file = is_scratch_extract_file
 _inspect_python_write = inspect_python_write
 
 
+# A 400 that is about the pictures sent (not the rest of the request).
+_IMAGE_ERROR_RE = re.compile(
+    r"image|vision|multimodal|multi-modal|mime|media|inline_?data|base64|image_url", re.I)
+
+
 class Agent:
   """Coordinates the Lead Architect loop, tools, vault, sub-agents, and audits."""
 
   def __init__(self, session: taskbridge.Session):
     self.session = session
+    # T-019: image input, unless the declared model is text-only (gpt-oss).
+    self.vision = images.vision_enabled(os.environ.get("MODEL_NAME", ""))
+    self.pending_images: list[dict[str, Any]] = []
     self.tools = [
         t for t in TOOLS
-        if PARALLEL_WORKERS or t["function"]["name"] != "parallel_workers"
+        if (PARALLEL_WORKERS or t["function"]["name"] != "parallel_workers")
+        and (self.vision or t["function"]["name"] != "view_image")
     ]
     self.mcp: dict[str, tuple[MCPServer, dict[str, Any]]] = {}
     self.messages: list[dict[str, Any]] = []
@@ -316,6 +327,7 @@ class Agent:
                 minutes=int(left / 60) if left else "unlimited",
                 env_packages=env_pkg_text,
                 worker_tools=", parallel_workers" if PARALLEL_WORKERS else "",
+                image_tools=", view_image" if self.vision else "",
                 workflow_block=(
                     WORKFLOW_DOCUMENT if self.task_mode == "document" else WORKFLOW_CALC
                 ),
@@ -378,19 +390,8 @@ class Agent:
             " after length truncation"
         )
       try:
-        reply = await self.llm.complete(
-            self.session,
-            self.messages,
-            self.tools,
-            tool_choice="auto",
-            reserve=self.finish_margin,
-            head=head,
-            remedy_fn=self.remedy,
-            estimate_fn=self.estimate_prompt_tokens,
-            audit_caller="architect",
-            audit_turn=self.turn_count,
-            no_think=use_no_think_turn,
-        )
+        reply = await self.complete_main(
+            head=head, no_think=use_no_think_turn)
       except OutOfTime:
         await self.telemetry.emit(
             "stop",
@@ -1104,9 +1105,12 @@ class Agent:
       if name in self.mcp:
         server, t = self.mcp[name]
         self._spill_seq += 1
+        found: list[dict[str, str]] = []
+        text = await server.call(t["name"], args, images=found)
+        text += self.queue_app_images(name, found)
         return await spill_or_clip(
             self.session,
-            await server.call(t["name"], args),
+            text,
             TOOL_RESULT_CHARS,
             self.turn_count,
             name,
@@ -1145,6 +1149,7 @@ class Agent:
       handler = {
           "bash": self.bash,
           "read_file": self.read_file,
+          "view_image": self.view_image,
           "write_file": self.write_file,
           "edit_file": self.edit_file,
           "parallel_workers": self.parallel_workers,
@@ -1347,10 +1352,104 @@ class Agent:
         f" {result['exit_code']}{note}\n{result['output'] or '(no output)'}"
     )
 
+  async def complete_main(self, head: str, no_think: bool = False) -> Any:
+    """One main-loop model call; queued pictures ride along on this call only (T-019).
+
+    If the endpoint rejects the pictures (a text-only model, an unsupported format), image
+    input is switched off for the rest of the run and the call is retried without them.
+    """
+    msgs = self.messages
+    if self.pending_images:
+      msgs = self.messages + [images.user_message(self.pending_images)]
+    kwargs = dict(tool_choice="auto", reserve=self.finish_margin, head=head,
+                  remedy_fn=self.remedy, estimate_fn=self.estimate_prompt_tokens,
+                  audit_caller="architect", audit_turn=self.turn_count, no_think=no_think)
+    try:
+      reply = await self.llm.complete(self.session, msgs, self.tools, **kwargs)
+    except (openai.BadRequestError, StreamBadRequest) as exc:
+      if msgs is self.messages or not _IMAGE_ERROR_RE.search(str(exc)):
+        raise
+      await self.session.log(f"images: the model rejected pictures ({str(exc)[:200]});"
+                             " image input is off for the rest of the run")
+      self.vision = False
+      self.pending_images = []
+      self.tools = [t for t in self.tools if t["function"]["name"] != "view_image"]
+      if self.messages and isinstance(self.messages[-1].get("content"), str):
+        self.messages[-1]["content"] += (
+            "\n[The model endpoint rejected the picture, so image input is off. Read the"
+            " file's text, metadata or data with bash instead.]")
+      reply = await self.llm.complete(self.session, self.messages, self.tools, **kwargs)
+    self.pending_images = []
+    return reply
+
+  def _queue_image(self, label: str, pic: dict[str, Any]) -> bool:
+    if len(self.pending_images) >= images.MAX_PENDING:
+      return False
+    self.pending_images.append({"label": label, "data_url": pic["data_url"]})
+    return True
+
+  async def view_image(self, path: str, page: Any = None, region: Any = None,
+                       max_side: Any = None) -> str:
+    """Queues an image file or PDF page for the model's next turn (T-019)."""
+    if not self.vision:
+      return "error: the declared model cannot view images; inspect the file with bash instead"
+    resolved = self.path(path)
+    try:
+      data = await self.session.read_file(resolved)
+    except taskbridge.TaskError as exc:
+      msg = str(exc)
+      if "over the 10 MB" in msg:
+        return (f"error: {path} is over 10 MB. Make a smaller copy first, for example a"
+                " downscaled PNG or a single PDF page, then view that.")
+      return f"error: cannot read {path}: {msg[:200]}"
+    try:
+      pic = await asyncio.to_thread(
+          images.render, data, resolved,
+          int(page) if page not in (None, "") else None, region,
+          int(max_side) if max_side not in (None, "") else None)
+    except ValueError as exc:
+      return f"error: {exc}"
+    except Exception as exc:  # pylint: disable=broad-except
+      return f"error: could not render {path}: {exc!r}"[:300]
+    where = f" page {int(page or 1)} of {pic['pages']}" if pic.get("pages") else ""
+    crop = f", region {region}" if region not in (None, "") else ""
+    label = f"{path}{where}{crop}"
+    if not self._queue_image(label, pic):
+      return (f"error: {images.MAX_PENDING} pictures are already queued for this turn;"
+              " look at those first")
+    await self.telemetry.emit("view_image", turn=self.turn_count, path=resolved,
+                              page=page, region=str(region or ""),
+                              width=pic["width"], height=pic["height"])
+    return (f"Picture of {label} ({pic['width']}x{pic['height']} px; source"
+            f" {pic['source_size'][0]}x{pic['source_size'][1]}) is attached to your next"
+            f" turn.{pic['note']}")
+
+  def queue_app_images(self, tool_name: str, found: list[dict[str, str]]) -> str:
+    """Queues images an app tool returned; returns a note for the tool's text result."""
+    if not found:
+      return ""
+    if not self.vision:
+      return f"\n[{len(found)} image(s) not shown: the declared model cannot view images]"
+    shown = 0
+    for n, item in enumerate(found, 1):
+      try:
+        pic = images.from_base64(item["data"], item.get("mimeType", ""))
+      except Exception:  # pylint: disable=broad-except
+        continue
+      if self._queue_image(f"image #{n} from {tool_name}", pic):
+        shown += 1
+    if shown:
+      return f"\n[{shown} image(s) attached to your next turn]"
+    return f"\n[{len(found)} image(s) could not be shown]"
+
   async def read_file(self, path: str) -> str:
     """Reads a UTF-8 text file from `path` in the task container."""
     data = await self.session.read_file(self.path(path))
-    if b"\0" in data[:8192]:
+    if b"\0" in data[:8192] or (data[:5] == b"%PDF-" and self.vision):
+      low = path.lower()
+      if self.vision and (low.endswith(images.IMAGE_EXTS) or data[:5] == b"%PDF-"):
+        return (f"{path} is an image or PDF ({len(data)} bytes): look at it with"
+                " view_image (PDF text can also be extracted with bash and python3)")
       return (
           f"{path} is a binary file ({len(data)} bytes); inspect it with bash"
           " (python3, unzip -l, ...)"

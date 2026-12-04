@@ -101,6 +101,22 @@ TOOLS = [
         path={"type": "string"},
     ),
     tool(
+        "view_image",
+        "Look at an image file (png, jpg, gif, webp, bmp, tif) or a page of a PDF: drawings,"
+        " sheets, photos, scanned pages. The picture is shown to you on your next turn."
+        " Large sheets are downscaled; use `region` to zoom into part of one.",
+        ["path"],
+        path={"type": "string"},
+        page={"type": "integer", "description": "PDF page number, starting at 1 (default 1)."},
+        region={
+            "type": "string",
+            "description": (
+                "Optional crop as fractions of width and height: 'x0,y0,x1,y1'."
+                " Example: '0.5,0,1,0.5' is the top-right quarter."
+            ),
+        },
+    ),
+    tool(
         "write_file",
         "Create or overwrite a file in the task container; parent directories"
         " are created.",
@@ -433,8 +449,14 @@ class MCPServer(taskbridge.MCPClient):
     await self.initialize()
     self.tools = await self.list_tools()
 
-  async def call(self, name: str, arguments: dict[str, Any]) -> str:
-    """Calls tool `name` on the MCP server and formats the result as text."""
+  async def call(
+      self, name: str, arguments: dict[str, Any], images: list[dict[str, str]] | None = None
+  ) -> str:
+    """Calls tool `name` on the MCP server and formats the result as text.
+
+    Image content goes to `images` (as {data, mimeType}) when a list is given, so the
+    caller can show it to the model; otherwise it is noted as not shown.
+    """
     result = await self.call_tool(name, arguments)
     parts = []
     content = (
@@ -448,6 +470,9 @@ class MCPServer(taskbridge.MCPClient):
         parts.append(json.dumps(item.get("resource"))[:TOOL_RESULT_CHARS])
       elif kind == "resource_link":
         parts.append(json.dumps(item)[:TOOL_RESULT_CHARS])
+      elif kind == "image" and images is not None and item.get("data"):
+        images.append({"data": str(item["data"]), "mimeType": str(item.get("mimeType") or "")})
+        parts.append(f"[image #{len(images)} from {name}]")
       else:
         parts.append(f"[{kind or 'unknown'} content not shown]")
     if not parts and result.get("structuredContent") is not None:

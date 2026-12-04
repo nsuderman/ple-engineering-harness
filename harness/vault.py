@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import os
 import json
 import re
 import time
@@ -20,6 +21,11 @@ from harness.config import (
     PARALLEL_AUDIT_WORKERS,
     RECONCILE_MAX_TOKENS,
 )
+
+# Turn-0 cluster workers that summarise the documents into vault_truth.md (an LLM pass over
+# every document). VAULT_BRIEFS=0 keeps the vault, its search and the full-text index but
+# skips the workers, to measure what the briefs are worth against their time and tokens.
+VAULT_BRIEFS = os.environ.get("VAULT_BRIEFS", "1").strip().lower() not in ("0", "false", "no", "off")
 
 _AGENT_PREAMBLE_RE = re.compile(
     r"^\s*(?:i(?:'|\s*wi)?ll\s+(?:start|begin|first|read|explore|inspect|check|look|run|analyze)"
@@ -1286,7 +1292,10 @@ class VaultManager:
           " immediately with:\n### 1. GOVERNING VS SUPERSEDED"
       )
 
-    if not prompts:
+    if not prompts or not VAULT_BRIEFS:
+      if prompts:
+        await self.session.log(
+            f"parallel_audit: vault ({len(docs)} docs); cluster briefs off (VAULT_BRIEFS=0)")
       return "", pkgs, missing_pkgs, task_md_brief
 
     briefs = list(

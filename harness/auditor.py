@@ -20,6 +20,7 @@ from harness import fulltext, images
 
 from harness.agents import (
     AUDITOR_SPECS,
+    REQUIREMENTS_EXTRACT_SYSTEM,
     QA_SYSTEM,
     SCRIPT_AUDIT_SYSTEM,
     format_env_packages,
@@ -52,7 +53,8 @@ from harness.tools import (
 
 # T-029: the requirements verifier checks every hard requirement from the task text, without
 # seeing the submitter's own checks; it may read drawings itself (a second reading).
-REQUIREMENTS_AUDITOR = os.environ.get("AUDITOR_REQUIREMENTS", "1").strip().lower() not in ("0", "false", "no", "off")
+REQ_GROUPS = int(os.environ.get("AUDITOR_REQUIREMENT_GROUPS", "4"))
+REQUIREMENTS_AUDITOR = os.environ.get("AUDITOR_REQUIREMENTS", "0").strip().lower() not in ("0", "false", "no", "off")
 _VIEW_IMAGE_TOOL = [t for t in TOOLS if t["function"]["name"] == "view_image"]
 _SUBMITTER_NOTES_RE = re.compile(
     r"(^|/)(check_deliverables\.py|results\.json|DRAFT\.md|DECISIONS\.md|STATE\.json|AUDIT_REPORT\.md"
@@ -494,6 +496,22 @@ _AUDITOR_MUTATE_CMD_RE = re.compile(
 )
 
 
+def _drop_copies_into(cmd: str, audit_dir: str) -> str:
+  """Removes `cp SRC... DEST` segments whose DEST is the audit dir: copying out is a read."""
+  for target in re.findall(r"(?:^|[;&|\n]\s*)(?:cd|pushd)\s+(\S+)", cmd):
+    if target.strip("'\"").rstrip("/") not in (audit_dir, "$AUDIT_DIR", "${AUDIT_DIR}", "."):
+      return cmd  # a cd elsewhere: a relative destination may be the project, keep the guard
+  keep = []
+  for seg in re.split(r"(\s*(?:&&|\|\||;|\n)\s*)", cmd):
+    toks = seg.split()
+    if (toks and toks[0] == "cp" and len(toks) >= 3 and not any(c in seg for c in "<>|")
+        and (toks[-1].rstrip("/") in (".", "$AUDIT_DIR", "${AUDIT_DIR}", audit_dir)
+             or toks[-1].startswith((audit_dir + "/", "$AUDIT_DIR/", "./")))):
+      continue
+    keep.append(seg)
+  return "".join(keep)
+
+
 def _submitter_note(agent: Any, raw_path: str) -> bool:
   """True for the submitter's own scripts and notes, which the requirements verifier skips."""
   resolved = agent.path(raw_path)
@@ -533,7 +551,7 @@ async def _run_auditor_tool(
       cmd = args.get("command")
       if not isinstance(cmd, str) or not cmd.strip():
         return "error: command must be a non-empty string"
-      if _AUDITOR_MUTATE_CMD_RE.search(cmd):
+      if _AUDITOR_MUTATE_CMD_RE.search(_drop_copies_into(cmd, audit_dir)):
         return (
             "error: auditors are read-only toward project deliverables and"
             f" $PROJECT_DIR. Write verification scripts only inside {audit_dir!r}."
@@ -653,10 +671,13 @@ async def _run_single_auditor(
     deliv_summary: str,
     focus: str,
     deadline: float,
+    req_subset: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
   """Runs one fresh-context tool-using auditor sub-agent."""
   spec = AUDITOR_SPECS[auditor_key]
   max_t = max(1, min(AUDITOR_MAX_TURNS or spec.max_turns, 6))
+  if auditor_key == "requirements":  # lists, gathers, builds and runs a full check: needs more turns
+    max_t = spec.max_turns
   t0 = time.monotonic()
   env_pkg_str = format_env_packages(
       agent.installed_packages, agent.missing_packages
@@ -683,10 +704,18 @@ async def _run_single_auditor(
       p for p in agent.wrote_files if p.endswith(".py") and not p.startswith("/tmp/")
   )
   if independent:
+    listing = ""
+    try:
+      lres = await agent.session.exec(
+          f"cd {shlex.quote(agent.project_dir)} && find . -path ./.git -prune -o -type f -print"
+          " 2>/dev/null | grep -v -e __pycache__ -e '/\\.' | sort | head -200", 20)
+      listing = (lres.get("output") or "").strip()
+    except taskbridge.TaskError:
+      listing = ""
     user_parts = [
         "Task statement (verbatim):\n" + clip(agent.session.instruction or "", 24_000),
         f"Deliverable paths: {json.dumps(expected)}",
-        f"Project folder: {agent.project_dir}",
+        f"Project folder: {agent.project_dir}\nFiles (first 200):\n{listing[:12000]}",
     ]
   else:
     user_parts = [
@@ -729,15 +758,23 @@ async def _run_single_auditor(
     if truth_txt:
       vault_blocks.append(f"=== /tmp/_ple_vault/vault_truth.md ===\n{truth_txt}")
 
+  req_list: list[dict[str, Any]] = []
+  if independent:
+    req_list = req_subset if req_subset is not None else await _extract_requirements(agent)
+    if req_list:
+      user_parts.append("Requirements to test:\n" + "\n".join(
+          f"{r['id']} [{'gate' if r['gate'] else 'other'}] {r['text']}"
+          + (f" (measure: {r['how']})" if r.get("how") else "") for r in req_list))
   if vault_blocks:
     user_parts.append(
         "Pre-loaded Vault Reference Files:\n\n" + "\n\n".join(vault_blocks)
     )
   if independent:
     user_parts.append(
-        "List the hard requirements, gather any values you need from the input documents,"
-        f" then write and run ONE verification script in `{audit_dir}` by turn"
-        f" {max(2, max_t - 2)}, and return ONLY your JSON verdict."
+        "List the hard requirements (R1, R2, ...; gates first), then write and run"
+        f" `{audit_dir}/verify_requirements.py` by turn 4 and extend it while turns remain."
+        f" You have {max_t} turns; call several tools in one turn when they do not depend"
+        " on each other."
     )
   else:
     user_parts.append(
@@ -751,6 +788,7 @@ async def _run_single_auditor(
       {"role": "user", "content": "\n\n".join(user_parts)},
   ]
   audit_wrote: set[str] = set()
+  nudged = 0
   turns_used = 0
   tool_calls_cnt = 0
   status = "done"
@@ -799,6 +837,13 @@ async def _run_single_auditor(
       if asst_msg.get("content") or asst_msg.get("tool_calls"):
         msgs.append(asst_msg)
       if not reply.calls:
+        if (independent and step < max_t - 1 and nudged < 2
+            and not any(p.endswith("/verify_requirements.py") for p in audit_wrote)):
+          nudged += 1
+          msgs.append({"role": "user", "content": (
+              "Not done: nothing counts until verify_requirements.py exists in"
+              f" {audit_dir} and prints one R-line per requirement. Write it and run it now.")})
+          continue
         final_text = (
             visible(reply.text) or visible(reply.reasoning)[:2500]
         ).strip()
@@ -815,8 +860,15 @@ async def _run_single_auditor(
             if isinstance(args, dict)
             else args
         )
+        if independent and cname == "bash" and "verify_requirements.py" in str((args or {}).get("command", "")):
+          res_txt += _coverage_note(req_list, res_txt)
         msgs.append({"role": "tool", "tool_call_id": call["id"], "content": res_txt})
       msgs[-1]["content"] += f"\n[Auditor turn {step}/{max_t}]"
+      if independent and step >= 3 and not any(
+          p.endswith("/verify_requirements.py") for p in audit_wrote):
+        msgs[-1]["content"] += (
+            " Write verify_requirements.py now (gates first, one R-line per requirement)"
+            " and run it; nothing counts as verified until it prints its lines.")
       if step == max_t - 1:
         msgs[-1]["content"] += (
             " (Next turn is your LAST turn: stop calling tools and return ONLY"
@@ -863,6 +915,11 @@ async def _run_single_auditor(
     status = "error"
     final_text = f"ISSUES:\n- {auditor_key} failed: {type(exc).__name__}: {str(exc)[:180]}"
 
+  if independent:
+    parsed = await _requirements_verdict(agent, audit_dir, final_text, status, req_list)
+    parsed.update(auditor=auditor_key, status=status, turns_used=turns_used,
+                  tool_calls=tool_calls_cnt, elapsed_s=round(time.monotonic() - t0, 1))
+    return parsed
   parsed = (
       parse_auditor_verdict(final_text, auditor_key)
       if final_text
@@ -878,6 +935,177 @@ async def _run_single_auditor(
   parsed["tool_calls"] = tool_calls_cnt
   parsed["elapsed_s"] = round(time.monotonic() - t0, 1)
   return parsed
+
+
+async def _extract_requirements(agent: Any) -> list[dict[str, Any]]:
+  """One tool-free call that lists the task's hard requirements (R1.., gates first)."""
+  try:
+    txt = await agent.llm.call_worker(
+        agent.session, REQUIREMENTS_EXTRACT_SYSTEM,
+        "Task statement:\n" + clip(agent.session.instruction or "", 24_000),
+        max_tokens=6000, finish_margin=agent.finish_margin,
+        audit_caller="auditor:requirements:list")
+  except (CutOff, openai.OpenAIError, StreamCut, asyncio.TimeoutError, taskbridge.TaskError):
+    return []
+  body = visible(txt or "")
+  items: list[Any] = []
+  m = re.search(r"\{.*\}", body, re.S)
+  try:
+    items = (json.loads(m.group(0)).get("requirements") or []) if m else []
+  except (ValueError, AttributeError):
+    items = []
+  if not items:  # cut-off JSON: keep every complete item
+    for obj in re.findall(r"\{[^{}]*\"text\"\s*:[^{}]*\}", body):
+      try:
+        items.append(json.loads(obj))
+      except ValueError:
+        continue
+  out = []
+  for n, it in enumerate(items[:25], 1):
+    if isinstance(it, dict) and str(it.get("text") or "").strip():
+      out.append({"id": f"R{n}", "gate": bool(it.get("gate")),
+                  "text": str(it["text"]).strip()[:300], "how": str(it.get("how") or "").strip()[:300]})
+  return out
+
+
+def _coverage_note(listed: list[dict[str, Any]], out: str) -> str:
+  """After a run of verify_requirements.py: which listed gates still have no measured result."""
+  done = {rid.upper(): v.upper() for rid, v, _k, rest in _REQ_LINE_RE.findall(out)
+          if not (v.upper() == "FAIL" and _SCRIPT_ERROR_RE.search(rest))}
+  open_gates = [r for r in listed if r["gate"] and done.get(r["id"]) not in ("PASS", "FAIL")]
+  open_other = [r for r in listed if not r["gate"] and done.get(r["id"]) not in ("PASS", "FAIL")]
+  if not open_gates and not open_other:
+    return "\n[All listed requirements have a measured result.]"
+  todo = open_gates or open_other
+  return ("\n[Not yet measured: " + "; ".join(f"{r['id']} {r['text'][:80]}" for r in todo[:6])
+          + ". Extend verify_requirements.py to measure these next (gates first), then run it.]")
+
+
+_SCRIPT_ERROR_RE = re.compile(
+    r"traceback|exception|has no attribute|is not defined|no module named|cannot import"
+    r"|\berror:|\w+Error\b", re.I)
+
+_REQ_LINE_RE = re.compile(
+    r"^\s*(R\d+)\s+(PASS|FAIL|UNTESTED)\b\s*(gate|other)?\s*(.*)$", re.I | re.M)
+
+
+async def _requirements_verdict(
+    agent: Any, audit_dir: str, final_text: str, status: str,
+    req_list: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+  """T-029: runs the verifier's own script and builds the verdict from its printed lines.
+
+  A model's written verdict is not a check: in replays it reported "clash-free" without
+  measuring clashes. Only what the script prints counts; a requirement with no line, or an
+  UNTESTED line, is never a pass.
+  """
+  hints: dict[str, str] = {}
+  m = re.search(r"\{.*\}", final_text or "", re.S)
+  if m:
+    try:
+      raw = json.loads(m.group(0))
+      hints = {str(k): str(v) for k, v in (raw.get("fix_hints") or {}).items()}
+    except (ValueError, AttributeError):
+      hints = {}
+  script = f"{audit_dir}/verify_requirements.py"
+  left = agent.session.time_left()
+  tmo = 150 if left is None else int(max(20, min(150, left - agent.finish_margin - 30)))
+  try:
+    res = await agent.session.exec(
+        f"cd {shlex.quote(audit_dir)} 2>/dev/null && test -f verify_requirements.py"
+        f" && AUDIT_DIR={shlex.quote(audit_dir)} PROJECT_DIR={shlex.quote(agent.project_dir)}"
+        " python3 verify_requirements.py", tmo)
+    out, code = res.get("output") or "", res.get("exit_code")
+  except taskbridge.TaskError as exc:
+    out, code = f"error: {exc}", -1
+  listed = {r["id"]: r for r in (req_list or [])}
+  lines = {}
+  for rid, verdict, kind, rest in _REQ_LINE_RE.findall(out):
+    rid, verdict = rid.upper(), verdict.upper()
+    if rid in listed:
+      kind = "gate" if listed[rid]["gate"] else (kind or "other")
+    if verdict == "FAIL" and _SCRIPT_ERROR_RE.search(rest):
+      verdict = "UNTESTED"  # the verifier's own code failed; that is not the deliverable's fault
+    lines[rid] = (verdict, (kind or "other").lower(), rest.strip()[:300])
+  for rid, r in listed.items():
+    if rid not in lines and out.strip():
+      lines[rid] = ("UNTESTED", "gate" if r["gate"] else "other", "(no line printed)")
+  if not lines:
+    return {
+        "verdict": "WARN",
+        "summary": (f"requirements verifier left no runnable {script} with R-lines"
+                    f" (agent status {status}, exit {code}); nothing was verified."),
+        "defects": [],
+        "requirements": {},
+    }
+  defects = []
+  for rid, (verdict, kind, rest) in sorted(lines.items(), key=lambda kv: int(kv[0][1:])):
+    if verdict == "FAIL":
+      defects.append({
+          "auditor": "requirements",
+          "severity": "CRITICAL" if kind == "gate" else "MAJOR",
+          "file": "",
+          "check": f"{rid} ({kind})",
+          "evidence": (f"{listed[rid]['text'][:120]}: " if rid in listed else "") + rest,
+          "fix_hint": hints.get(rid, ""),
+      })
+  untested = [f"{rid} ({listed[rid]['text'][:90]})" if rid in listed else rid
+              for rid, (v, k, _) in lines.items() if v == "UNTESTED" and k == "gate"]
+  passed = sum(1 for v, _, _ in lines.values() if v == "PASS")
+  verdict = "FAIL" if defects else ("WARN" if untested else "PASS")
+  summary = (f"{len(lines)} requirements: {passed} pass, {len(defects)} fail,"
+             f" {sum(1 for v, _, _ in lines.values() if v == 'UNTESTED')} untested"
+             + (f" (untested gates: {', '.join(untested)})" if untested else "")
+             + f"; measured by {script}.")
+  return {"verdict": verdict, "summary": summary, "defects": defects,
+          "requirements": {k: v[0] for k, v in lines.items()}}
+
+
+async def run_requirements_check(
+    agent: Any, audit_base: str, expected: list[str], deadline: float,
+) -> dict[str, Any]:
+  """T-029: lists the hard requirements once, then checks them in parallel groups.
+
+  One verifier could not cover ten gates in its turns (replays: 3-5 measured of 17-23), so
+  each group of up to three requirements gets its own short verifier and script, gates first.
+  """
+  reqs = await _extract_requirements(agent)
+  if not reqs:
+    res = await _run_single_auditor(agent, "requirements", audit_base, expected, "", "", deadline)
+    return res
+  gates = [r for r in reqs if r["gate"]]
+  others = [r for r in reqs if not r["gate"]]
+  groups = [gates[i:i + 3] for i in range(0, len(gates), 3)][:REQ_GROUPS]
+  if len(groups) < REQ_GROUPS and others:
+    groups += [others[i:i + 3] for i in range(0, len(others), 3)][:REQ_GROUPS - len(groups)]
+  covered = {r["id"] for g in groups for r in g}
+  runs = await asyncio.gather(*(
+      _run_single_auditor(agent, "requirements", f"{audit_base}_g{n}", expected, "", "",
+                          deadline, req_subset=g)
+      for n, g in enumerate(groups, 1)), return_exceptions=True)
+  defects, verdicts, untested_gates, measured = [], {}, [], 0
+  for g, r in zip(groups, runs):
+    if isinstance(r, Exception):
+      untested_gates += [f"{x['id']} ({x['text'][:90]})" for x in g if x["gate"]]
+      continue
+    defects += r.get("defects") or []
+    verdicts.update(r.get("requirements") or {})
+    for x in g:
+      v = (r.get("requirements") or {}).get(x["id"], "UNTESTED")
+      measured += v in ("PASS", "FAIL")
+      if x["gate"] and v not in ("PASS", "FAIL"):
+        untested_gates.append(f"{x['id']} ({x['text'][:90]})")
+  skipped = [r for r in reqs if r["id"] not in covered]
+  verdict = "FAIL" if defects else ("WARN" if untested_gates else "PASS")
+  summary = (f"{len(reqs)} requirements listed, {len(groups)} parallel checks:"
+             f" {measured} measured, {len(defects)} failed"
+             + (f"; gates not verified: {'; '.join(untested_gates)}" if untested_gates else "")
+             + (f"; {len(skipped)} lower-priority requirements not checked" if skipped else ""))
+  return {"auditor": "requirements", "verdict": verdict, "summary": summary,
+          "defects": defects, "requirements": verdicts, "status": "done",
+          "turns_used": sum((r.get("turns_used") or 0) for r in runs if isinstance(r, dict)),
+          "tool_calls": sum((r.get("tool_calls") or 0) for r in runs if isinstance(r, dict)),
+          "elapsed_s": max([r.get("elapsed_s") or 0 for r in runs if isinstance(r, dict)] or [0])}
 
 
 async def run_independent_audit(
@@ -917,6 +1145,9 @@ async def run_independent_audit(
   )
   deadline = time.monotonic() + float(AUDITOR_TIMEOUT_SEC)
   coros = [
+      run_requirements_check(
+          agent, f"/tmp/_ple_audit/r{round_num}_t{agent.turn_count}_{key}", expected, deadline)
+      if key == "requirements" else
       _run_single_auditor(
           agent,
           key,

@@ -220,13 +220,22 @@ AUDITOR_REQUIREMENTS_SYSTEM = """You are a fresh-context **independent requireme
 - Independence: build your checks from the task statement and the project's input documents only. Do NOT open the submitter's check scripts, solver scripts, notes, reports, `results.json`, `/tmp/_ple_vault/` notes, or the final message. You may open the deliverables themselves, and you may run a deliverable that is itself a program.
 - STRICT WRITE RULE: write only inside `{audit_dir}`. Never modify, overwrite or delete a deliverable or project file. To run a deliverable program, copy it into `$AUDIT_DIR` with Python (`shutil.copy`) and run the copy there, pointing its outputs at `$AUDIT_DIR` when it takes an output path.
 
-Method:
-1. From the task statement (given below) and the documents it names, list every hard requirement: a pass/fail rule ("must", "shall", "no", "not exceed", "at least", "within", "minimum", "maximum", "clearance", "gate", "required" files, fields, sheets, layers, units). Quote the source of each.
-2. Where a requirement depends on a value given in a drawing or picture{image_hint}
-3. Write ONE Python script in `$AUDIT_DIR` that tests every requirement against the actual deliverables with your own code, over every item it applies to (all elements, all rows, all pairs), not a sample. Print one PASS or FAIL line per requirement with the measured value and the limit. Run it; fix your own script errors.
-4. When finished, respond without calling tools with ONLY valid JSON:
-  {{"verdict": "PASS"|"WARN"|"FAIL", "summary": "...", "requirements_checked": <n>, "defects": [{{"severity": "CRITICAL"|"MAJOR"|"MINOR", "file": "...", "check": "<requirement, quoted>", "evidence": "<measured vs limit>", "fix_hint": "..."}}]}}
-  A failed hard requirement is CRITICAL. Report only failures you measured; if you could not test a requirement, say so in the summary instead of guessing."""
+Method (your verdict is read from your script's printed lines, not from what you write):
+1. The requirements you check (R-numbers and gates marked) are given below, taken from the task statement. Measure every one of them; other verifiers check the rest in parallel, so do not spend turns on requirements not in your list.
+2. If a deliverable is a program that writes other deliverables (the task says it produces them, or takes an output path), copy it into `$AUDIT_DIR` and run the copy there with outputs in `$AUDIT_DIR`; check what it writes. A file that program writes is not "missing" from the output folder. Do not read its source to decide whether it is correct: measure its outputs.
+3. Where a requirement depends on a value given in a drawing or picture{image_hint}
+4. Write `$AUDIT_DIR/verify_requirements.py` by turn 4 and extend it after. It tests the requirements against the actual outputs with your own code, over every item each applies to (all elements, all rows, all pairs), gates first. It must print exactly one line per requirement:
+   `R<n> PASS|FAIL|UNTESTED gate|other <measured> | <limit> | <short quote of the requirement>`
+   PASS only when the script measured it. UNTESTED when the script could not measure it. Wrap each check in try/except and print UNTESTED with the error when your own code fails: never FAIL for a bug in your script. Run it and fix your own script errors; the harness runs it again at the end and uses those lines as the verdict.
+- When a unit convention is ambiguous (units of an API versus units stored in the file), test the concrete consequence (sizes and positions against the drawings), not the wording.
+5. Finish without calling tools, with a short JSON: {{"summary": "...", "fix_hints": {{"R<n>": "how to fix", ...}}}}"""
+
+REQUIREMENTS_EXTRACT_SYSTEM = """You list the hard requirements of an engineering task so that each can be tested on the deliverables.
+A hard requirement is a pass/fail rule: "must", "shall", "no ...", "not exceed", "at least", "within", "minimum", "maximum", "clearance", "gate", "required" files, names, fields, sheets, layers, formats, counts.
+Mark `gate` true when failing it fails the whole result: stated gates, "no ..." rules (no overlaps, clashes, violations, missing items), limits that must not be exceeded, required deliverables and formats.
+Output ONLY JSON: {"requirements": [{"id": "R1", "gate": true, "text": "<short quote or tight paraphrase>", "how": "<how to measure it on the deliverables>"}]}
+Gates first, at most 25, one rule per item, no commentary."""
+
 
 AUDITOR_SPECS: dict[str, AgentSpec] = {
     "spec_and_schema": AgentSpec(
@@ -247,7 +256,7 @@ AUDITOR_SPECS: dict[str, AgentSpec] = {
         role="requirements",
         toolset="auditor",
         system_prompt=AUDITOR_REQUIREMENTS_SYSTEM,
-        max_turns=6,
+        max_turns=10,
         no_think=False,
     ),
     "code_and_repro": AgentSpec(

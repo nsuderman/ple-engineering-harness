@@ -290,6 +290,12 @@ FIRST_DRAFT_REPEAT_TURNS = int(os.environ.get("FIRST_DRAFT_REPEAT_TURNS", "6") o
 # With a required deliverable missing and time left, a stall resets the read-only gate instead of
 # ending the run, up to this many times.
 STALL_RESCUES = int(os.environ.get("STALL_RESCUES", "3") or 3)
+# T-014: 0 removes the parallel_workers tool from the lead agent (A/B its value on real runs).
+PARALLEL_WORKERS = int(os.environ.get("PARALLEL_WORKERS", "1") or 1)
+# T-010: seconds allowed for the Turn-0 full-text extraction of every project document.
+FULLTEXT_BUDGET_SEC = int(os.environ.get("FULLTEXT_BUDGET_SEC", "150") or 150)
+# T-013: force the task mode (calc | document); empty = detect.
+TASK_MODE = os.environ.get("TASK_MODE", "").strip().lower()
 MAX_TURNS = _PROFILE["max_turns"]
 STALL_WARN_TURNS = _PROFILE["stall_warn_turns"]
 STALL_GATE_TURNS = _PROFILE["stall_gate_turns"]

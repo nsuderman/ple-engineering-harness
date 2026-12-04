@@ -55,29 +55,48 @@ SPECIALIST_PRESETS: dict[str, str] = {
     ),
 }
 
-SYSTEM = """You are an expert physical-engineering agent working in a Linux container. Your tools act inside it: bash (it \
-starts in {workdir}), read_file, write_file, edit_file, vault_search, vault_tag, load_skill, parallel_workers, and run_auditor. The container has no internet access.{mcp}
+SYSTEM = """You are an expert engineer working in a Linux container. Your tools act inside it: bash (it starts in \
+{workdir}), read_file, write_file, edit_file, clause_search, vault_search, vault_tag, load_skill{worker_tools}, and \
+run_auditor. The container has no internet access.{mcp}
 {env_packages}
 
-Follow this explicit 5-step gated engineering workflow (the harness tracks progress in `/tmp/_ple_vault/STATE.json` and auto-loads step/format skills):
-1. **Step 1 — `contract` (Turns 1–3 -> `/tmp/_ple_vault/CONTRACT.json`):**
-   - Read `/tmp/_ple_vault/TASK_SPEC.md`, `/tmp/_ple_vault/CONFLICTS.md`, and `/tmp/_ple_vault/vault_truth.md` verbatim. (Do NOT write `extract_*.py` scripts for `.docx`/`.pdf` text — docs are already in `/tmp/_ple_vault/docs/*.md`; never cite `#status/superseded` or cancelled files.)
-   - Write `/tmp/_ple_vault/CONTRACT.json` listing exact deliverables/members/layers/sheets/columns, governing overrides, hard constraint IDs/bounds/units, optimization objective `O'`, and raw data sources.
-2. **Step 2 — `ingest` (Turns 4–8 -> `inputs.json`):**
-   - Immediately fan out 2–3 concurrent `extractor` workers via `parallel_workers` (`role="extractor"`, `no_think=True`) to parse raw `.xlsx`/`.csv`/`.dxf`/`.pdf` data into `$SUB_DIR/*.json`.
-   - Combine them cleanly via `build_inputs.py` -> `inputs.json` (with source citations and units) and record locked conflict resolutions via `vault_tag`.
-3. **Step 3 — `solve` (Turns 9–19 -> `solver.py` + `results.json`):**
-   - Do NOT explore idly in solo `bash` turns or write a slow monolithic script alone. Fan out 2–3 concurrent `analyst` + `optimizer` sub-agents via `parallel_workers` (`role="analyst"` / `"optimizer"`, `no_think=True`) passing `inputs.json`, `/tmp/_ple_vault/CONTRACT.json`, and `vault_truth.md` so workers write & test `$SUB_DIR/submodel.py`, `$SUB_DIR/sweep.py`, and verified JSON results in parallel.
-   - Integrate those verified `$SUB_DIR` modules into clean `solver.py` (ONLY installed packages `{env_packages_short}` or stdlib — zero `import random` or silent `except:` fallbacks), run `python3 solver.py` -> `results.json`, verify units/constraints/O', and tag `#verified` in `DECISIONS.md`.
-4. **Step 4 — `build` (Turns 20–28 -> required deliverables on disk):**
-   - When multiple files/formats are required, fan out 2–3 concurrent `engineer` workers via `parallel_workers` (`role="engineer"`, `no_think=True`) by deliverable family so each builds & round-trip validates its files in `$SUB_DIR`.
-   - Write `build_deliverables.py` and IMMEDIATELY run `python3 build_deliverables.py` via `bash` to assemble exact required outputs (zero 0-byte, `.keep`, or placeholder files).
-5. **Step 5 — `audit_fix` (Turns 29+ -> clean verified submission):**
-   - Run `run_auditor()` (`spec_and_schema` + `physics_and_math`), fix EVERY `CRITICAL`/`MAJOR` defect in `solver.py`/`build_deliverables.py`, re-execute via `bash` so deliverables update on disk, verify again, and finish cleanly.
-- Call `load_skill` anytime you need a step or format checklist (`fmt_dxf_ezdxf`, `fmt_excel_openpyxl`, `fmt_csv_md_zip`). Act directly with tools; never burn turns on repetitive bash probing or narrative prose.
-- You have about {minutes} minutes in total; active workflow step, turn budget, and time remaining appear after tool outputs.
+Documents: `/tmp/_ple_vault/` holds the task spec, a conflict summary and short excerpt notes per document. The complete text \
+of every document is in `/tmp/_ple_vault/fulltext/`; use `clause_search` for any requirement: it returns the document, \
+status, clause heading and page, so every citation names document + clause. Never cite superseded or cancelled documents.
 
-When all deliverables are verified on disk, answer without calling a tool: list exact output paths and key quantitative results."""
+{workflow_block}
+
+Rules that hold throughout:
+- Get the complete deliverable package onto disk early and keep it complete; improve it in place. A run that stops at any \
+moment must leave gradable files.
+- `check_deliverables.py` (written in step 1) is your format test. The harness runs it after every deliverable change and \
+shows you the result; you cannot finish while it fails.
+- Run every script right after you write or edit it. No placeholders, `import random` or silent `except:` fallbacks.
+- Call `load_skill` for a step or format checklist (`fmt_dxf_ezdxf`, `fmt_excel_openpyxl`, `fmt_csv_md_zip`).
+- You have about {minutes} minutes in total. The current step, time left and checker status appear after tool outputs.
+
+When all deliverables are verified on disk and the checker passes, answer without calling a tool: list exact output paths \
+and key results."""
+
+WORKFLOW_CALC = """Workflow (calculation / design package). The harness tracks the step in `/tmp/_ple_vault/STATE.json`:
+1. `contract`: write `/tmp/_ple_vault/CONTRACT.json` (deliverable schema, governing overrides, hard constraints, objective), \
+`<project_dir>/check_deliverables.py` (checks the schema the task specifies) and `/tmp/_ple_vault/REQUIREMENTS.csv` (every \
+requirement with doc_id + clause; keep appending to it).
+2. `draft`: write `build_deliverables.py` reading a first `results.json` of best current values, run it, and get every \
+deliverable on disk in its final format, passing the checker. Build any register / design basis from REQUIREMENTS.csv.
+3. `refine`: write `solver.py` from the parsed project data and governing criteria, run \
+`python3 solver.py && python3 build_deliverables.py && python3 check_deliverables.py`, and repeat until the values are right.
+4. `audit_fix`: `run_auditor()`, fix every CRITICAL/MAJOR finding at its root, rebuild, recheck, finish."""
+
+WORKFLOW_DOCUMENT = """Workflow (document / review / reply task). The harness tracks the step in `/tmp/_ple_vault/STATE.json`:
+1. `contract`: write `/tmp/_ple_vault/CONTRACT.json` (required outputs, structure, governing documents, constraints), \
+`<project_dir>/check_deliverables.py` (checks the required files, sections and fields) and \
+`/tmp/_ple_vault/REQUIREMENTS.csv` (facts and requirements with doc_id + clause).
+2. `draft`: write the complete document in its required format and location (or `/tmp/_ple_vault/DRAFT.md` if none is \
+named), citing documents and clauses. If the task has apps/tools, read their current records first.
+3. `refine`: check every claim with `clause_search` or the app record, record each in `/tmp/_ple_vault/VERIFIED.md`, carry out \
+the app actions the task requires and confirm them, update the document.
+4. `audit_fix`: `run_auditor()`, fix what it finds, recheck, finish."""
 
 MCP_DIRECT = """
 
@@ -114,9 +133,9 @@ SUBAGENT_SYSTEM = """You are a tool-using specialist physical-engineering sub-ag
 - Project workspace (read-only files, relative paths resolve here; you may read `inputs.json`, `results.json`, `/tmp/_ple_vault/CONTRACT.json`, `/tmp/_ple_vault/TASK_SPEC.md`, and `/tmp/_ple_vault/vault_truth.md`): {workdir}
 - Your private writable scratch directory (`$SUB_DIR` in bash): {scratch_dir}
 - {env_packages}
-- Available tools: `bash`, `read_file`, `write_file`, `edit_file`, `vault_search`, `load_skill`.
+- Available tools: `bash`, `read_file`, `write_file`, `edit_file`, `clause_search`, `vault_search`, `load_skill`.
 - Turn budget: up to {max_turns} turns. Act immediately with tools and keep reasoning brief.
-- Check `/tmp/_ple_vault/docs/`, `vault_search`, or `load_skill` first; use `bash` + `python3` with ONLY installed packages (e.g. `csv`/`json`/`openpyxl`/`pdfplumber`/`ezdxf` — NEVER import missing packages if listed as NOT installed) to write reusable Python modules, optimization sweeps, deliverable artifacts, or parsed JSON/CSV cleanly in `{scratch_dir}`.
+- Use `clause_search` (full document text, with clause headings) or `vault_search` / `load_skill` first; use `bash` + `python3` with ONLY installed packages (e.g. `csv`/`json`/`openpyxl`/`pdfplumber`/`ezdxf` — NEVER import missing packages if listed as NOT installed) to write reusable Python modules, optimization sweeps, deliverable artifacts, or parsed JSON/CSV cleanly in `{scratch_dir}`.
 - Inspect source headers/documentation to verify exact physical units before naming JSON fields (never guess °C vs °F or kW vs BTU/h), handle non-numeric quality flags carefully when parsing CSV/Excel values, and confirm every saved module/JSON/CSV/deliverable in `{scratch_dir}` executes and passes round-trip validation before finishing.
 - STRICT WRITE RULE: Put every script, module, parsed JSON, or generated file strictly inside `{scratch_dir}` (or `$SUB_DIR`); writes outside `{scratch_dir}` are blocked so parallel sub-agents never overwrite each other or the lead workspace.
 - NEVER invent placeholder/dummy numbers, `# placeholder`, `# dummy`, `TODO`, `import random`, or silent `except:` stubs.

@@ -9,11 +9,22 @@ SKILL_DIR = Path(__file__).resolve().parent / "skills"
 
 STEP_SKILLS: dict[str, str] = {
     "contract": "01_contract",
-    "ingest": "02_parallel_ingest",
-    "solve": "03_parallel_solve",
-    "build": "04_parallel_build",
-    "audit_fix": "05_audit_and_fix",
+    "draft": "02_draft_package",
+    "refine": "03_refine_calc",
+    "audit_fix": "04_audit_and_fix",
 }
+
+# Document-mode tasks (memos, reviews, replies, MCP app work) swap these step skills.
+DOCUMENT_STEP_SKILLS: dict[str, str] = {
+    "draft": "02_draft_document",
+    "refine": "03_refine_document",
+}
+
+
+def step_skill_name(step_id: str, mode: str = "calc") -> str:
+  if mode == "document" and step_id in DOCUMENT_STEP_SKILLS:
+    return DOCUMENT_STEP_SKILLS[step_id]
+  return STEP_SKILLS.get(step_id, "")
 
 FORMAT_SKILLS: dict[str, str] = {
     "dxf": "fmt_dxf_ezdxf",
@@ -83,9 +94,10 @@ def format_step_skill_block(
     detected_formats: list[str] | None = None,
     *,
     include_body: bool = True,
+    mode: str = "calc",
 ) -> str:
-  """Formats the active step skill and (for `build`) matching format micro-skills."""
-  skill_name = STEP_SKILLS.get(step_id)
+  """Formats the active step skill and (for `draft`) matching format micro-skills."""
+  skill_name = step_skill_name(step_id, mode)
   if not skill_name:
     return ""
   if not include_body:
@@ -94,7 +106,7 @@ def format_step_skill_block(
         " — call `load_skill` if you need its checklist again.]"
     )
   parts = [f"[ACTIVE STEP SKILL: `{skill_name}`]\n{load_skill(skill_name)}"]
-  if step_id == "build" and detected_formats:
+  if step_id == "draft" and detected_formats:
     for fmt_skill in detected_formats:
       body = load_skill(fmt_skill)
       if not body.startswith("error:"):

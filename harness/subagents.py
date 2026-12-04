@@ -12,6 +12,8 @@ from typing import Any
 import openai
 import taskbridge
 
+from harness import fulltext
+
 from harness.agents import (
     SPECIALIST_PRESETS,
     SUBAGENT_SYSTEM,
@@ -256,6 +258,17 @@ class SubagentRunner:
             links_to=str(args.get("links_to") or ""),
             doc=str(args.get("doc") or ""),
             overrides_only=bool(args.get("overrides_only", False)),
+            limit=args.get("limit", 8),
+        )
+        return clip(out, 14_000), False
+
+      if name == "clause_search":
+        out = await fulltext.clause_search(
+            agent.session,
+            query=str(args.get("query") or ""),
+            doc=str(args.get("doc") or ""),
+            outline=bool(args.get("outline", False)),
+            include_superseded=bool(args.get("include_superseded", False)),
             limit=args.get("limit", 8),
         )
         return clip(out, 14_000), False

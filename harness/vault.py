@@ -632,7 +632,7 @@ for d in docs:
         f"**Tags:** {' '.join(d['tags'])}\n\n"
         f"## Backlinks (Referenced / Possibly Overridden By)\n{back_md}\n\n"
         f"## Outgoing Links\n{out_md}\n\n"
-        f"## Extracted Content\n{d['_full']}\n"
+        f"## Extracted Content (EXCERPT: the first part only. Full text: `/tmp/_ple_vault/fulltext/{d['id']}.txt`; search it with `clause_search`)\n{d['_full']}\n"
     )
     try:
         with open(d["vault_file"], "w", encoding="utf-8") as vf:

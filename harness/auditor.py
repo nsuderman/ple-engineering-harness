@@ -14,6 +14,8 @@ from typing import Any
 import openai
 import taskbridge
 
+from harness import fulltext
+
 from harness.agents import (
     AUDITOR_SPECS,
     QA_SYSTEM,
@@ -571,6 +573,17 @@ async def _run_auditor_tool(
           limit=args.get("limit", 8),
       )
       return clip(out, 14_000)
+
+    if name == "clause_search":
+      out = await fulltext.clause_search(
+          agent.session,
+          query=str(args.get("query") or ""),
+          doc=str(args.get("doc") or ""),
+          outline=bool(args.get("outline", False)),
+          include_superseded=bool(args.get("include_superseded", False)),
+          limit=args.get("limit", 8),
+      )
+      return clip(out, 14_000)
   except taskbridge.TaskError as exc:
     return f"error: {exc}"
   except (AttributeError, KeyError, TypeError, ValueError, RuntimeError) as exc:
@@ -1035,6 +1048,29 @@ async def run_pre_finish_review(
         " solver/deliverable builder via `bash` now so the deliverables on disk"
         " reflect your latest fixes, verify them, then finish.",
     )
+
+  # T-009: the model-written checker must pass before a finish is accepted.
+  if hasattr(agent, "maybe_run_checker"):
+    note = await agent.maybe_run_checker(expected, force=True)
+    state = getattr(agent, "checker_state", {}) or {}
+    if state.get("exists") and not state.get("passed"):
+      agent.verification_passes += 1
+      await agent.session.log("verify: rejected finish (check_deliverables.py fails)")
+      return False, "SUBMISSION REJECTED — " + (note or "check_deliverables.py fails.")
+    if (
+        not state.get("exists")
+        and expected
+        and not getattr(agent, "_checker_missing_rejected", True)
+    ):
+      agent._checker_missing_rejected = True
+      agent.verification_passes += 1
+      return (
+          False,
+          "SUBMISSION REJECTED — there is no check_deliverables.py in the project"
+          " directory. Write it from the deliverable schema in the task (file names,"
+          " members, sheets, columns, layers, row tags, sections; one FAIL line per"
+          " problem, exit 1 on failure), run it, fix what it finds, then finish.",
+      )
 
   defects, summary = await inspect_deliverables(
       agent.session, expected, agent.missing_deliverables

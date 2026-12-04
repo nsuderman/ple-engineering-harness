@@ -261,6 +261,40 @@ TOOLS = [
         },
     ),
     tool(
+        "clause_search",
+        "Search the FULL text of every project document (standards, criteria,"
+        " specs, correspondence, schedules) for requirements. Each hit shows the"
+        " document, its status (active / superseded / brief), the nearest clause,"
+        " section, table or appendix heading, the page, and a snippet: use these"
+        " for exact document + clause citations (registers, design basis,"
+        " conflict resolutions). outline=true with doc=... lists a document's"
+        " clause headings. Superseded documents are hidden unless"
+        " include_superseded=true.",
+        [],
+        query={
+            "type": "string",
+            "description": (
+                "Keywords (all ranked together), a \"quoted phrase\", or a regex."
+            ),
+        },
+        doc={
+            "type": "string",
+            "description": "Optional document id or filename substring to search within.",
+        },
+        outline={
+            "type": "boolean",
+            "description": "List the clause/section/table headings of `doc` instead of searching.",
+        },
+        include_superseded={
+            "type": "boolean",
+            "description": "Also search superseded/cancelled documents (flagged in results).",
+        },
+        limit={
+            "type": "integer",
+            "description": "Maximum hits to show (default 8, max 25).",
+        },
+    ),
+    tool(
         "vault_tag",
         "Update Obsidian #tags, verification status, or notes on a vault"
         " document, or append timestamped entries to DECISIONS.md or"
@@ -301,14 +335,15 @@ TOOLS = [
     tool(
         "load_skill",
         "Load an on-demand workflow step or deliverable-format engineering"
-        " skill checklist (`01_contract`, `02_parallel_ingest`,"
-        " `03_parallel_solve`, `04_parallel_build`, `05_audit_and_fix`,"
-        " `fmt_dxf_ezdxf`, `fmt_excel_openpyxl`, `fmt_csv_md_zip`).",
+        " skill checklist (`01_contract`, `02_draft_package`,"
+        " `02_draft_document`, `03_refine_calc`, `03_refine_document`,"
+        " `04_audit_and_fix`, `fmt_dxf_ezdxf`, `fmt_excel_openpyxl`,"
+        " `fmt_csv_md_zip`).",
         ["name"],
         name={
             "type": "string",
             "description": (
-                "Skill name to load (e.g. 'fmt_dxf_ezdxf', '03_parallel_solve')."
+                "Skill name to load (e.g. 'fmt_dxf_ezdxf', '03_refine_calc')."
             ),
         },
     ),
@@ -347,13 +382,14 @@ SUBAGENT_ALLOWED_TOOLS = frozenset({
     "write_file",
     "edit_file",
     "vault_search",
+    "clause_search",
     "load_skill",
 })
 SUBAGENT_TOOLS = [
     t for t in TOOLS if t["function"]["name"] in SUBAGENT_ALLOWED_TOOLS
 ]
 AUDITOR_ALLOWED_TOOLS = frozenset(
-    {"bash", "read_file", "write_file", "vault_search"}
+    {"bash", "read_file", "write_file", "vault_search", "clause_search"}
 )
 AUDITOR_TOOLS = [
     t for t in TOOLS if t["function"]["name"] in AUDITOR_ALLOWED_TOOLS

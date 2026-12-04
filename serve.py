@@ -37,11 +37,15 @@ import openai
 import taskbridge
 
 from harness import auditor
+from harness import checker as checker_mod
+from harness import fulltext
 from harness.agents import (
     MCP_CATALOG,
     MCP_DIRECT,
     SUMMARY_PROMPT,
     SYSTEM,
+    WORKFLOW_CALC,
+    WORKFLOW_DOCUMENT,
     format_env_packages,
 )
 from harness.config import (
@@ -53,6 +57,7 @@ from harness.config import (
     FIRST_DRAFT_FRACTION,
     FIRST_DRAFT_REPEAT_TURNS,
     FIRST_DRAFT_TURN,
+    FULLTEXT_BUDGET_SEC,
     HARD_MAX_TURNS,
     HARNESS_EFFORT,
     HARNESS_TIME_BUDGET_SEC,
@@ -64,10 +69,12 @@ from harness.config import (
     MIN_OUTPUT,
     MODEL,
     PARALLEL_AUDIT_WORKERS,
+    PARALLEL_WORKERS,
     STALL_GATE_TURNS,
     STALL_RESCUES,
     STALL_STOP_TURNS,
     STALL_WARN_TURNS,
+    TASK_MODE,
     TOOL_RESULT_CHARS,
     TURN_EXTENSION,
     TRIM_TOOL_RESULT_CHARS,
@@ -101,7 +108,7 @@ from harness.tools import (
     spill_or_clip,
 )
 from harness.vault import VaultManager
-from harness.workflow import WorkflowEngine
+from harness.workflow import WorkflowEngine, detect_task_mode
 
 # Backward-compatible aliases
 _is_scratch_extract_file = is_scratch_extract_file
@@ -113,7 +120,10 @@ class Agent:
 
   def __init__(self, session: taskbridge.Session):
     self.session = session
-    self.tools = list(TOOLS)
+    self.tools = [
+        t for t in TOOLS
+        if PARALLEL_WORKERS or t["function"]["name"] != "parallel_workers"
+    ]
     self.mcp: dict[str, tuple[MCPServer, dict[str, Any]]] = {}
     self.messages: list[dict[str, Any]] = []
     self.llm = LLMRuntime()
@@ -167,6 +177,11 @@ class Agent:
     self.first_draft_notices: int = 0
     self.last_first_draft_turn: int = -999
     self.stall_rescues: int = 0
+    # T-009 checker, T-013 task mode
+    self.task_mode: str = "calc"
+    self.checker_state: dict[str, Any] = {"exists": False, "passed": False}
+    self._checker_fp: str = ""
+    self._checker_missing_rejected: bool = False
 
   @property
   def prompt_tokens(self) -> int:
@@ -244,6 +259,13 @@ class Agent:
           self.expected_deliverables(),
           self.remedy,
       )
+    ft_res = await fulltext.build_fulltext(self.session, FULLTEXT_BUDGET_SEC)
+    await self.session.log(f"fulltext: {json.dumps(ft_res)[:300]}")
+    await self.telemetry.emit("fulltext", **{k: v for k, v in ft_res.items() if k != "error"},
+                              error=ft_res.get("error", ""))
+    self.task_mode = TASK_MODE if TASK_MODE in ("calc", "document") else detect_task_mode(
+        self.expected_deliverables(), self.session.instruction or "", len(self.mcp))
+    await self.session.log(f"task mode: {self.task_mode}")
     initial_user = self.session.instruction
     if audit_brief:
       initial_user = f"{initial_user}\n\n{audit_brief}"
@@ -253,17 +275,13 @@ class Agent:
         self.task_md_brief,
         self.expected_deliverables(),
         instruction_text=self.session.instruction or "",
+        mode=self.task_mode,
     )
     if step1_banner:
       initial_user = f"{initial_user}\n\n{step1_banner}"
 
     env_pkg_text = format_env_packages(
         self.installed_packages, self.missing_packages
-    )
-    env_pkg_short = (
-        ", ".join(self.installed_packages)
-        if self.installed_packages
-        else "installed packages"
     )
     self.messages = [
         {
@@ -273,7 +291,10 @@ class Agent:
                 mcp=mcp,
                 minutes=int(left / 60) if left else "unlimited",
                 env_packages=env_pkg_text,
-                env_packages_short=env_pkg_short,
+                worker_tools=", parallel_workers" if PARALLEL_WORKERS else "",
+                workflow_block=(
+                    WORKFLOW_DOCUMENT if self.task_mode == "document" else WORKFLOW_CALC
+                ),
             ),
         },
         {"role": "user", "content": initial_user},
@@ -293,6 +314,8 @@ class Agent:
         stall_stop=STALL_STOP_TURNS,
         model=MODEL,
         expected=self.expected_deliverables(),
+        task_mode=self.task_mode,
+        parallel_workers=PARALLEL_WORKERS,
     )
 
     while True:
@@ -584,6 +607,9 @@ class Agent:
             " bash), or reply without calling tools on the next turn so the"
             " independent audit gate runs before the turn budget ends.]"
         )
+      checker_note = await self.maybe_run_checker(expected)
+      if checker_note:
+        self.messages[-1]["content"] += f"\n{checker_note}"
       workflow_note = await self.workflow.sync_after_turn(
           self.session,
           self.project_dir,
@@ -598,6 +624,8 @@ class Agent:
               and not self._deliverables_dirty
           ),
           telemetry=self.telemetry,
+          checker_exists=bool(self.checker_state.get("exists")),
+          checker_passed=bool(self.checker_state.get("passed")),
       )
       if workflow_note:
         self.messages[-1]["content"] += f"\n{workflow_note}"
@@ -657,11 +685,16 @@ class Agent:
           missing_now,
           self.expected_deliverables(),
           self.turns_since_write,
+          elapsed_frac=(
+              None if (left is None or not self.run_start_left)
+              else max(0.0, 1.0 - left / self.run_start_left)
+          ),
+          minutes_left=None if left is None else left / 60,
       )
       if gate_update is not None:
         if gate_update and not self.gate_read_only:
           await self.session.log(
-              f"gate: activated read-only lock (turns_since_write={self.turns_since_write},"
+              f"gate: activated focus lock (turns_since_write={self.turns_since_write},"
               f" turn={self.turn_count})"
           )
         self.gate_read_only = gate_update
@@ -698,6 +731,33 @@ class Agent:
           )
       if self.prompt_tokens > self.llm.compact_at():
         await self.compact()
+
+  async def clause_search(self, **kwargs: Any) -> str:
+    """Full-text clause search over every project document (see harness/fulltext.py)."""
+    allowed = {"query", "doc", "outline", "include_superseded", "limit"}
+    return await fulltext.clause_search(
+        self.session, **{k: v for k, v in kwargs.items() if k in allowed})
+
+  async def maybe_run_checker(self, expected: list[str], *, force: bool = False) -> str:
+    """Runs check_deliverables.py when it or the deliverables changed; returns a note."""
+    fp = await checker_mod.inputs_fingerprint(self.session, self.project_dir, expected)
+    if not force and fp and fp == self._checker_fp:
+      return ""
+    self._checker_fp = fp
+    res = await checker_mod.run_checker(self.session, self.project_dir)
+    prev = self.checker_state
+    self.checker_state = res
+    if not res.get("exists"):
+      return ""
+    await self.telemetry.emit(
+        "checker", turn=self.turn_count, passed=bool(res.get("passed")),
+        exit_code=res.get("exit_code"), fails=len(res.get("fails") or []))
+    await self.session.log(
+        f"checker: {'PASS' if res.get('passed') else 'FAIL'} exit={res.get('exit_code')}"
+        f" fails={len(res.get('fails') or [])}")
+    if res.get("passed") and prev.get("passed") and not force:
+      return ""
+    return checker_mod.format_result(res)
 
   async def package_safety_net(self, reason: str) -> list[dict[str, Any]]:
     """Builds or refreshes zip deliverables from the files beside them; never raises."""
@@ -1057,23 +1117,6 @@ class Agent:
         await self.session.log(f"guard: blocked {name} ({block_reason})")
         return block_msg
 
-      wf_ok, wf_msg, wf_reason = self.workflow.pre_tool_gate(
-          name,
-          args,
-          path_resolver=self.path,
-          max_turns=self.turn_budget,
-      )
-      if not wf_ok and wf_msg:
-        self.blocked_count += 1
-        await self.telemetry.emit(
-            "gate_or_block",
-            turn=self.turn_count,
-            tool=name,
-            reason=wf_reason or "workflow_gate",
-        )
-        await self.session.log(f"guard: blocked {name} ({wf_reason})")
-        return wf_msg
-
       handler = {
           "bash": self.bash,
           "read_file": self.read_file,
@@ -1081,11 +1124,12 @@ class Agent:
           "edit_file": self.edit_file,
           "parallel_workers": self.parallel_workers,
           "vault_search": self.vault.vault_search,
+          "clause_search": self.clause_search,
           "vault_tag": self.vault.vault_tag,
           "load_skill": self.load_skill,
           "run_auditor": self.run_auditor,
       }.get(name)
-      if not handler:
+      if not handler or (name == "parallel_workers" and not PARALLEL_WORKERS):
         return f"error: there is no tool named {name}"
 
       limit = (
@@ -1148,12 +1192,10 @@ class Agent:
               self.recent_actions.clear()
             else:
               out += (
-                  f"\n[PACE WARNING: {self.scratch_scripts_written} throwaway"
-                  " extract/inspect scripts written without advancing to"
-                  " solver/deliverables. Stop writing single-file extract_*.py"
-                  " scripts — use /tmp/_ple_vault/docs/, vault_search, quick"
-                  " python3 -c one-liners, or tool-using parallel_workers, and"
-                  " write solver.py + deliverables now.]"
+                  "\n[NOTE: extract/inspect scripts after the first two do not count as"
+                  " progress. The full text of every document is already in"
+                  " /tmp/_ple_vault/fulltext/ (clause_search); spend the turns on"
+                  " build_deliverables.py / solver.py.]"
               )
           else:
             self._wrote_this_turn = True

@@ -1,4 +1,4 @@
-"""Lifecycle guardrails: pre-tool gating, mid-run scratch locks, and phase pacing."""
+"""Lifecycle guardrails: the single tool-blocking policy (focus lock + anti-loop) and pacing."""
 
 from __future__ import annotations
 
@@ -181,106 +181,46 @@ class Guardrails:
       last_written_hashes: dict[str, tuple[str, bool]] | None = None,
       scratch_scripts_written: int = 0,
   ) -> tuple[bool, str | None, str | None]:
-    """Evaluates pre-tool hooks (phase gate, mid-run scratch lock, duplicate guard)."""
+    """The single tool-blocking policy of the harness.
+
+    1. Focus lock (`gate_read_only`): engaged on a long stall or in the final stretch with
+       deliverables missing; released by the next disk progress. While engaged, exploration
+       (raw-source read_file, vault_search, parallel_workers, read-only bash) is refused with
+       one consistent message; writing, running scripts, clause_search, vault_tag, load_skill,
+       run_auditor and reading the agent's own files / vault ledgers stay open.
+    2. Anti-loop guards: identical rewrite without running, the same call three times.
+    3. run_auditor needs deliverables on disk.
+    The workflow engine never blocks; there is no scratch-script lock.
+    """
+    del turn_count, max_turns, scratch_scripts_written
     if name == "run_auditor" and missing_now:
       return (
           False,
-          "BLOCKED (auditor prerequisite): Deliverables are still missing on"
-          f" disk ({', '.join(missing_now)}). Generate the deliverables first"
-          " via bash before running independent auditors.",
+          "BLOCKED (auditor prerequisite): deliverables are still missing on"
+          f" disk ({', '.join(missing_now)}). Build them first.",
           "auditor_missing_deliverables",
       )
 
-    half_turns = max(1, int(max_turns * 0.50))
     if gate_read_only:
+      allowed = name in ("write_file", "edit_file", "vault_tag", "load_skill",
+                         "run_auditor", "clause_search")
       if name == "read_file" and isinstance(args, dict):
         resolved = path_resolver(str(args.get("path", "")))
-        if (
-            resolved in wrote_files
-            or resolved in _VAULT_LEDGER_PATHS
-        ):
-          pass
-        else:
-          return (
-              False,
-              "BLOCKED (phase gate): Too many turns without advancing to"
-              " solver/deliverables (or in final wrap-up). Reading raw source"
-              " files, vault_search, parallel_workers, and scratch"
-              " extract_*.py scripts are LOCKED until you write or update real"
-              " pipeline files (`solver.py`, `build_deliverables.py`) or"
-              " missing deliverables (you may still read your own written"
-              " scripts or `/tmp/_ple_vault/` truth/spec/ledger files).",
-              "phase_gate",
-          )
-      elif name in ("vault_tag", "run_auditor", "load_skill"):
-        pass
-      elif name == "bash" and missing_now:
+        allowed = resolved in wrote_files or resolved in _VAULT_LEDGER_PATHS
+      elif name == "bash":
         cmd = str((args or {}).get("command") or "")
-        if not _GATE_ALLOW_BASH_RE.search(cmd):
-          return (
-              False,
-              "BLOCKED (phase gate): Read-only bash probing is locked while"
-              " deliverables are missing. Write `solver.py`/`build_deliverables.py`"
-              " via `write_file` or execute a real Python script (`python3"
-              " solver.py` / `python3 build_deliverables.py`) now.",
-              "phase_gate",
-          )
-      elif (
-          name == "parallel_workers"
-          and turn_count < int(max_turns * 0.80)
-          and isinstance(args, dict)
-          and isinstance(args.get("tasks"), list)
-          and len(args["tasks"]) > 0
-          and all(
-              isinstance(t, dict)
-              and str(t.get("role") or "").strip().lower()
-              in ("analyst", "optimizer", "engineer")
-              for t in args["tasks"]
-          )
-      ):
-        pass
-      elif name in ("parallel_workers", "vault_search") or (
-          name in ("write_file", "edit_file")
-          and isinstance(args, dict)
-          and is_scratch_extract_file(str(args.get("path", "")))
-          and (scratch_scripts_written >= 1 or turn_count >= half_turns)
-      ):
-        rename_hint = (
-            " Rename this script to a permanent pipeline file (e.g.,"
-            " build_inputs.py, solver.py, or build_deliverables.py — not"
-            " extract_*.py) and write/run it now."
-            if name in ("write_file", "edit_file")
-            else ""
-        )
+        allowed = bool(_GATE_ALLOW_BASH_RE.search(cmd))
+      if not allowed:
+        missing_txt = (f" Missing: {', '.join(missing_now)}." if missing_now else "")
         return (
             False,
-            "BLOCKED (phase gate): Too many turns without advancing to"
-            " solver/deliverables (or in final wrap-up). read_file,"
-            " vault_search, parallel_workers, and scratch extract_*.py scripts"
-            " are LOCKED until you write or update real pipeline files"
-            " (`inputs.json`, `build_inputs.py`, `solver.py`,"
-            " `build_deliverables.py`) or missing deliverables."
-            + rename_hint,
-            "phase_gate",
+            f"BLOCKED (focus lock): `{name}` is exploration, and exploration is paused until the"
+            " deliverables move forward on disk." + missing_txt + " Allowed now: write_file /"
+            " edit_file, bash that runs a script or writes files, clause_search for a citation,"
+            " reading your own files and /tmp/_ple_vault ledgers. The lock lifts on your next"
+            " file change.",
+            "focus_lock",
         )
-
-    if (
-        turn_count >= half_turns
-        and missing_now
-        and name in ("write_file", "edit_file")
-        and isinstance(args, dict)
-        and is_scratch_extract_file(str(args.get("path", "")))
-    ):
-      return (
-          False,
-          f"BLOCKED (mid-run scratch lock at turn {turn_count}/{max_turns}):"
-          " Throwaway extract/inspect scripts are locked past 50% turn budget"
-          " while deliverables are missing. Read `/tmp/_ple_vault/docs/*.md` or"
-          " write/run `solver.py` and `build_deliverables.py` directly. Rename"
-          " it to a permanent pipeline script (build_inputs.py, solver.py, or"
-          " build_deliverables.py) instead of extract_*.py.",
-          "scratch_script_lock",
-      )
 
     if (
         name == "write_file"
@@ -295,11 +235,8 @@ class Guardrails:
       if last_written_hashes.get(resolved_w) == (digest, False):
         return (
             False,
-            f"BLOCKED (duplicate write): You already wrote these exact bytes"
-            f" to {resolved_w} without executing it via bash. Run your script"
-            " via bash now (e.g. `python3 solver.py && python3"
-            " build_deliverables.py`) instead of rewriting the same unchanged"
-            " file.",
+            f"BLOCKED (repeat): you already wrote these exact bytes to {resolved_w}"
+            " and have not run it since. Run it with bash instead of rewriting it.",
             "duplicate_write",
         )
 
@@ -308,27 +245,15 @@ class Guardrails:
       sig = ("read_file", path_resolver(str(args.get("path", ""))))
     elif name == "bash" and isinstance(args, dict):
       sig = ("bash", " ".join(str(args.get("command", "")).split())[:200])
-    elif name == "vault_search" and isinstance(args, dict):
-      sig = (
-          "vault_search",
-          json.dumps(
-              {
-                  "q": args.get("query", ""),
-                  "t": sorted(str(x).lower() for x in (args.get("tags") or [])),
-                  "d": args.get("doc", ""),
-                  "o": bool(args.get("overrides_only", False)),
-              },
-              sort_keys=True,
-          ),
-      )
+    elif name in ("vault_search", "clause_search") and isinstance(args, dict):
+      sig = (name, json.dumps({k: args.get(k) for k in sorted(args)}, sort_keys=True,
+                              default=str)[:300])
     if sig is not None:
       if sum(1 for x in recent_actions if x == sig) >= 2:
         return (
             False,
-            "BLOCKED (duplicate action): You already ran this exact call"
-            " multiple times with no file progress in between. Stop repeating"
-            " inspections and write/run your Python solver or deliverable"
-            " builder now.",
+            "BLOCKED (repeat): you already ran this exact call twice with no file"
+            " progress in between; its result has not changed. Use what it returned.",
             "duplicate_action",
         )
       recent_actions.append(sig)
@@ -342,106 +267,64 @@ class Guardrails:
       missing_now: list[str],
       expected: list[str],
       turns_since_write: int,
+      *,
+      elapsed_frac: float | None = None,
+      minutes_left: float | None = None,
   ) -> tuple[list[str], bool | None]:
-    """Computes stall/milestone notices and optional `gate_read_only` updates."""
+    """Stall and time-based milestone notices, plus focus-lock updates.
+
+    Milestones use the fraction of wall-clock time used (`elapsed_frac`); without a deadline
+    they fall back to the fraction of the turn budget. Each milestone fires once.
+    """
+    del wrote_files
     notices: list[str] = []
     gate_update: bool | None = None
+    fired: set[str] = self.__dict__.setdefault("_milestones_fired", set())
 
     if turns_since_write >= STALL_GATE_TURNS:
       gate_update = True
-      missing_txt = ", ".join(missing_now) if missing_now else "(deliverables)"
       notices.append(
-          f"[PHASE GATE — {turns_since_write} turns with no disk"
-          " progress: reading raw source files, vault_search, and"
-          " parallel_workers are now LOCKED until you write or update"
-          f" code/deliverables with write_file, edit_file, or bash."
-          f" Missing deliverables: {missing_txt}.]"
+          f"[FOCUS LOCK — {turns_since_write} turns with no disk progress: exploration is"
+          " paused until you change a file (write/edit, or run a script that writes)."
+          + (f" Missing deliverables: {', '.join(missing_now)}." if missing_now else "") + "]"
       )
     elif turns_since_write == STALL_WARN_TURNS:
-      missing_txt = (
-          f" Missing deliverables: {', '.join(missing_now)}."
-          if missing_now
-          else ""
-      )
       notices.append(
-          f"[STALL WARNING — {turns_since_write} turns with no file"
-          f" progress on disk:{missing_txt} Stop reading/exploring and"
-          " write/run your Python solver or deliverable generator on the very"
-          " next turn.]"
+          f"[STALL WARNING — {turns_since_write} turns with no file progress on disk."
+          + (f" Missing: {', '.join(missing_now)}." if missing_now else "")
+          + " Write or run the builder on the next turn.]"
       )
 
-    stage2_turn = min(16, max(7, max_turns // 4))
-    deliv_turns = tuple(
-        sorted({max(stage2_turn + 5, int(max_turns * f)) for f in (0.42, 0.62, 0.78)})
-    )
-    final_stretch_turn = max(1, int(max_turns * 0.65))
-    packaging_turn = max(1, int(max_turns * 0.72))
-    urgent_wrap_turn = max(1, int(max_turns * 0.80))
+    frac = elapsed_frac
+    if frac is None:
+      frac = turn_count / max(1, max_turns)
+    left_txt = f"~{int(minutes_left)} min left" if minutes_left is not None else (
+        f"{max(0, max_turns - turn_count)} turns left")
 
-    if turn_count == stage2_turn:
-      py_files = [
-          p
-          for p in wrote_files
-          if p.endswith(".py")
-          and not p.startswith("/tmp/")
-          and not is_scratch_extract_file(p)
-      ]
-      if len(py_files) < 2 or missing_now:
-        notices.append(
-            f"[Stage-2 Checkpoint — Turn {turn_count}: Consolidate"
-            " verified vault facts into `inputs.json` and run `solver.py` ->"
-            " `results.json` now rather than spending turns on isolated"
-            " inspections.]"
-        )
-    elif turn_count in deliv_turns:
+    def once(key: str, threshold: float) -> bool:
+      if frac >= threshold and key not in fired:
+        fired.add(key)
+        return True
+      return False
+
+    if once("half", 0.50):
       if missing_now:
         notices.append(
-            f"[Checkpoint — Turn {turn_count}: Required deliverable(s)"
-            f" still missing on disk: {', '.join(missing_now)}. Reuse"
-            " `/tmp/_ple_vault/vault_truth.md` and `results.json` (or use"
-            " `parallel_workers` for independent multi-unit/multi-file"
-            " parts), write real populated deliverables with Python (Do NOT"
-            " write dummy or zero-byte placeholder files), then verify and"
-            " optimize them.]"
-        )
-      elif not expected and not wrote_files:
-        notices.append(
-            f"[Checkpoint — Turn {turn_count}: No files written via"
-            " write_file/edit_file yet — write your first complete"
-            " deliverable soon so you have time to verify and optimize it.]"
-        )
-
-    if turn_count == final_stretch_turn:
-      rem_t = max(0, max_turns - turn_count)
+            f"[HALFWAY ({left_txt}) — still missing: {', '.join(missing_now)}. Build them now with"
+            " best current values; refine afterwards.]")
+      elif not expected and turns_since_write > 0 and frac < 0.65:
+        notices.append(f"[HALFWAY ({left_txt}) — make sure the complete deliverable is on disk.]")
+    if once("final", 0.65):
       notices.append(
-          f"[FINAL STRETCH — {rem_t} turns left: Freeze exploration."
-          " Generate all remaining deliverables, run Python verification"
-          " checks, and finish.]"
-      )
-
-    if (
-        turn_count == packaging_turn
-        and turn_count not in deliv_turns
-        and missing_now
-    ):
-      rem_t = max(0, max_turns - turn_count)
-      notices.append(
-          f"[PACKAGING CHECKPOINT — Turn {turn_count}/{max_turns} ({rem_t}"
-          " turns left): Write and run `build_deliverables.py` NOW to produce"
-          f" {', '.join(missing_now)} so >= 10 turns remain to debug"
-          " packaging errors and verify outputs.]"
-      )
-
-    if turn_count >= urgent_wrap_turn:
+          f"[FINAL STRETCH ({left_txt}) — stop exploring. Finish the open refinements, rebuild,"
+          " run check_deliverables.py, audit.]")
+    if frac >= 0.80:
       if missing_now:
         gate_update = True
-        notices.append(
-            f"[URGENT WRAP-UP — {max(0, max_turns - turn_count)} turns"
-            " left: raw source read_file, vault_search, parallel_workers, and"
-            " scratch extract_*.py scripts are LOCKED until missing"
-            f" deliverables are written: {', '.join(missing_now)}. Write and"
-            " verify them immediately.]"
-        )
+        if once("urgent", 0.80):
+          notices.append(
+              f"[URGENT ({left_txt}) — deliverables missing: {', '.join(missing_now)}. Focus lock"
+              " is on until they exist on disk.]")
       elif turns_since_write < STALL_GATE_TURNS and gate_update is None:
         gate_update = False
 

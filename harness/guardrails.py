@@ -366,7 +366,7 @@ class Guardrails:
       )
 
     if gate_read_only:
-      allowed = name in ("write_file", "edit_file", "vault_tag", "load_skill",
+      allowed = name in ("write_file", "write_docx", "edit_file", "vault_tag", "load_skill",
                          "run_auditor", "clause_search")
       if name in ("read_file", "view_image") and isinstance(args, dict):
         resolved = path_resolver(str(args.get("path", "")))

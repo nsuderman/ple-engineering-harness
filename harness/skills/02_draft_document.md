@@ -10,6 +10,8 @@ working directory, or the folder the task names) in the format it implies, for e
 `/tmp/_ple_vault/DRAFT.md` is for working notes only: it is never graded.
 
 ## How
+0. For a Word deliverable (`.docx`), write it with `write_docx` from Markdown: it needs nothing
+   installed in the container. Keep editing the saved Markdown source and rebuild with `source`.
 1. Follow the required structure exactly: sections, headings, fields, ordering, length limits,
    addressee, references. Copy the required headings verbatim from the task.
 2. Fill each section with your best current answer. Each claim cites a document and a clause, from

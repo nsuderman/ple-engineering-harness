@@ -117,6 +117,19 @@ TOOLS = [
         },
     ),
     tool(
+        "write_docx",
+        "Write a Word document (.docx) from Markdown: # headings, paragraphs, **bold**,"
+        " *italic*, - bullets, 1. numbered lists, | pipe | tables |, and a line \\pagebreak."
+        " A line ending in two spaces keeps its line break. The Markdown source is saved in"
+        " /tmp/_ple_vault/docx_src/<name>.md: edit that file and call write_docx with `source`"
+        " to rebuild after changes.",
+        ["path"],
+        path={"type": "string", "description": "Where to write the .docx."},
+        markdown={"type": "string", "description": "The document as Markdown."},
+        source={"type": "string", "description": "Instead of `markdown`: a Markdown file to build from."},
+        title={"type": "string", "description": "Optional document title (file properties)."},
+    ),
+    tool(
         "write_file",
         "Create or overwrite a file in the task container; parent directories"
         " are created.",

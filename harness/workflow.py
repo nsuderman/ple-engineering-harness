@@ -333,7 +333,7 @@ class WorkflowEngine:
       if "parallel_workers" in tools_used:
         self.parallel_batches_in_step += 1
       meaningful = wrote_this_turn or any(
-          t in ("write_file", "edit_file", "run_auditor") for t in tools_used)
+          t in ("write_file", "write_docx", "edit_file", "run_auditor") for t in tools_used)
       if tools_used == ["bash"] and not meaningful:
         self.bash_only_streak += 1
       elif meaningful:

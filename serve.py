@@ -38,6 +38,7 @@ import taskbridge
 
 from harness import auditor
 from harness import checker as checker_mod
+from harness import docx_writer
 from harness import fulltext
 from harness import images
 from harness.agents import (
@@ -1150,6 +1151,7 @@ class Agent:
           "bash": self.bash,
           "read_file": self.read_file,
           "view_image": self.view_image,
+          "write_docx": self.write_docx,
           "write_file": self.write_file,
           "edit_file": self.edit_file,
           "parallel_workers": self.parallel_workers,
@@ -1196,7 +1198,7 @@ class Agent:
       if name == "bash":
         self.last_bash_output = out[:3000]
       if (
-          name in ("write_file", "edit_file")
+          name in ("write_file", "edit_file", "write_docx")
           and isinstance(args, dict)
           and "path" in args
       ):
@@ -1455,6 +1457,35 @@ class Agent:
           " (python3, unzip -l, ...)"
       )
     return data.decode("utf-8", "replace") or "(empty file)"
+
+  async def write_docx(self, path: str, markdown: str | None = None,
+                       source: str | None = None, title: str | None = None) -> str:
+    """Builds a .docx from Markdown in the serve container and writes it (T-028)."""
+    if not str(path).lower().endswith(".docx"):
+      return "error: path must end in .docx"
+    resolved = self.path(path)
+    src_path = posixpath.join("/tmp/_ple_vault/docx_src",
+                              posixpath.splitext(posixpath.basename(resolved))[0] + ".md")
+    if markdown is None:
+      if not source:
+        return "error: give `markdown`, or `source` (a Markdown file to build from)"
+      try:
+        markdown = (await self.session.read_file(self.path(source))).decode("utf-8", "replace")
+      except taskbridge.TaskError as exc:
+        return f"error: cannot read {source}: {str(exc)[:200]}"
+      src_path = self.path(source)
+    else:
+      await self.session.write_file(src_path, markdown)
+    if not markdown.strip():
+      return "error: the Markdown is empty"
+    try:
+      data, stats = await asyncio.to_thread(docx_writer.build, markdown, title or "")
+    except Exception as exc:  # pylint: disable=broad-except
+      return f"error: could not build the document: {exc!r}"[:300]
+    size = await self.session.write_file(resolved, data)
+    parts = ", ".join(f"{v} {k.replace('_', ' ')}" for k, v in stats.items() if v)
+    return (f"{path} now holds {size} bytes ({parts}). Source: {src_path} (edit it and call"
+            " write_docx with `source` to rebuild).")
 
   async def write_file(
       self, path: str, content: str, append: bool = False

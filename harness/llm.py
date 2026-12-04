@@ -596,6 +596,7 @@ class LLMRuntime:
     self.client = client if client is not None else create_client()
     self.prompt_tokens = 0
     self.cache_prompt_tokens = 0  # prompt and cached tokens of calls that reported usage
+    self.completion_tokens_total = 0
     self.cache_hit_tokens = 0
     self.output_ceiling = DEFAULT_MAX_OUTPUT_TOKENS
     self.context_window: int | None = None
@@ -1525,6 +1526,7 @@ class LLMRuntime:
         or 0
     )
     self.cache_prompt_tokens += usage.prompt_tokens or 0
+    self.completion_tokens_total += usage.completion_tokens or 0
     self.cache_hit_tokens += cached
     await session.usage(
         config.MODEL,

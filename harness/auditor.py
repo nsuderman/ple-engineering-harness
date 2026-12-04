@@ -1304,6 +1304,7 @@ async def run_independent_audit(
 
   agent.auditor_ran = True
   agent.last_audit_verdict = verdict
+  agent.last_audit_serious = int(crit_cnt or 0) + int(maj_cnt or 0)
   agent.qa_reviewed = True
   agent.scripts_audited = True
   agent._deliverables_dirty = False

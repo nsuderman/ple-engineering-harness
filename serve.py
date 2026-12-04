@@ -188,6 +188,8 @@ class Agent:
     self.auditor_ran: bool = False
     self.audit_rounds: int = 0
     self.last_audit_verdict: str = ""
+    self.last_audit_serious: int = 0
+    self.audit_extensions: int = 0
     # Time-based run length (see config: HARD_MAX_TURNS / TURN_EXTENSION).
     self.turn_budget: int = MAX_TURNS
     self.budget_extensions: int = 0
@@ -857,6 +859,8 @@ class Agent:
     await self.session.log(
         f"checker: {'PASS' if res.get('passed') else 'FAIL'} exit={res.get('exit_code')}"
         f" fails={len(res.get('fails') or [])}")
+    if res.get("passed"):
+      await checkpoint.save_package(self, "pass")  # development only (HARNESS_CHECKPOINT=1)
     if res.get("passed") and prev.get("passed") and not force:
       return ""
     return checker_mod.format_result(res)
@@ -893,6 +897,13 @@ class Agent:
       return False
     if left < self.finish_margin + MIN_EXTEND_SEC:
       return False
+    reason = await self.extension_reason()
+    if not reason:
+      await self.session.log(
+          f"budget: not extending at turn {self.turn_count}: deliverables are on disk, the"
+          " checker passes and no critical/major audit finding is open")
+      await self.telemetry.emit("budget_hold", turn=self.turn_count, seconds_left=int(left))
+      return False
     step = TURN_EXTENSION if TURN_EXTENSION > 0 else max(10, MAX_TURNS // 2)
     new_budget = self.turn_budget + step
     if HARD_MAX_TURNS > 0:
@@ -912,21 +923,7 @@ class Agent:
         extensions=self.budget_extensions,
         seconds_left=int(left),
     )
-    missing = await self.missing_deliverables()
-    if missing:
-      todo = (
-          "Required deliverable(s) are still missing on disk: "
-          + ", ".join(missing)
-          + ". Produce a complete first version of every one of them now"
-          " (best current values; refine afterwards)."
-      )
-    else:
-      todo = (
-          "Keep improving the deliverables on disk: fix defects, tighten the"
-          " numbers, complete every table or register the task asks for,"
-          " then re-run your scripts so the packaged files reflect the"
-          " latest work."
-      )
+    todo = reason + " Fix that, rebuild, re-run the checker, then finish with your summary."
     if self.messages and isinstance(self.messages[-1].get("content"), str):
       self.messages[-1]["content"] += (
           f"\n[TURN BUDGET EXTENDED — {int(left // 60)} min of the task's time"
@@ -934,6 +931,28 @@ class Agent:
           f" {todo}]"
       )
     return True
+
+  async def extension_reason(self) -> str:
+    """Names the open problem that justifies more turns, or "" when the work is complete.
+
+    More turns cost tokens, and cost counts in the competition (score-against-cost frontier),
+    so the budget grows only for a missing deliverable, a failing checker, or the latest
+    audit's critical/major findings (that last one once, so the fix can be re-audited).
+    """
+    missing = await self.missing_deliverables()
+    if missing:
+      return ("Required deliverable(s) are still missing on disk: " + ", ".join(missing)
+              + ". Produce a complete first version of every one of them now"
+              " (best current values; refine afterwards).")
+    if self.checker_state.get("exists") and not self.checker_state.get("passed"):
+      fails = self.checker_state.get("fails") or []
+      return (f"`{checker_mod.CHECKER_NAME}` still fails ({len(fails)} problem(s)"
+              + (f"; first: {str(fails[0])[:160]}" if fails else "") + ").")
+    if self.last_audit_serious > 0 and self.audit_extensions < 1:
+      self.audit_extensions += 1
+      return (f"The latest independent audit found {self.last_audit_serious} critical/major"
+              " problem(s) that are not yet confirmed fixed.")
+    return ""
 
   def stall_rescue(self, left: float | None, missing_now: list[str]) -> bool:
     """Keeps a stalled run going while a deliverable is missing and time is left.
@@ -1913,6 +1932,7 @@ async def solve(session: taskbridge.Session) -> str:
     answer = await agent.run()
   finally:
     await agent.package_safety_net("exit")
+    await checkpoint.save_package(agent, "final")  # development only (HARNESS_CHECKPOINT=1)
   if "(missing)" in (answer or ""):
     # The exit packaging may have just built a deliverable the message lists as missing.
     stale = agent.deliverables_block()

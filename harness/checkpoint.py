@@ -106,6 +106,48 @@ async def save(agent: Any, step: str) -> None:
       f" {d} ({((res.get('output') or '').strip().split() or ['?'])[0]})")
 
 
+async def save_package(agent: Any, label: str) -> None:
+  """Dev only: keeps a copy of the deliverables as they stand, with the turn and tokens spent.
+
+  Saved under /logs/artifacts/ple_ckpt/<task>/packages/ each time the checker passes and at
+  exit, so `tools/grade_packages.py` can grade every version afterwards and show how the score
+  moves with turns and tokens (the write-up's score-against-compute plot).
+  """
+  if not CHECKPOINT:
+    return
+  try:
+    paths = [p.rstrip("/") for p in agent.expected_deliverables()]
+    if not paths:
+      return
+    key = task_key(agent.session.instruction)
+    d = f"{OUT_DIR}/{key}/packages"
+    name = f"turn{agent.turn_count:03d}-{label}"
+    rel = " ".join(shlex.quote(p.lstrip("/")) for p in paths)
+    res = await agent.session.exec(
+        f"mkdir -p {shlex.quote(d)} && cd / && tar czf {shlex.quote(d)}/{name}.tgz"
+        f" --ignore-failed-read {rel} 2>&1 | tail -2", 120)
+    left = agent.session.time_left()
+    start = getattr(agent, "run_start_left", None)
+    meta = {
+        "turn": agent.turn_count,
+        "label": label,
+        "deliverables": paths,
+        "input_tokens": getattr(agent.llm, "cache_prompt_tokens", 0),
+        "output_tokens": getattr(agent.llm, "completion_tokens_total", 0),
+        "elapsed_s": (round(start - left, 1) if (left is not None and start) else None),
+        "step": agent.workflow.current_step if agent.workflow.enabled else "",
+    }
+    await agent.session.write_file(f"{d}/{name}.json", json.dumps(meta))
+    await agent.session.log(f"checkpoint: package {name} saved"
+                            + (f" ({(res.get('output') or '').strip()[:120]})"
+                               if (res.get("output") or "").strip() else ""))
+  except Exception as exc:  # pylint: disable=broad-except
+    try:
+      await agent.session.log(f"checkpoint: package {label} failed: {exc!r}"[:300])
+    except Exception:  # pylint: disable=broad-except
+      pass
+
+
 async def maybe_resume(agent: Any) -> bool:
   """Restores the saved step for this task when HARNESS_RESUME_DIR/STEP name one."""
   if not (RESUME_DIR and RESUME_STEP):

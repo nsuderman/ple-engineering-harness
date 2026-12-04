@@ -131,6 +131,7 @@ class Agent:
     # T-019: image input, unless the declared model is text-only (gpt-oss).
     self.vision = images.vision_enabled(os.environ.get("MODEL_NAME", ""))
     self.pending_images: list[dict[str, Any]] = []
+    self.pictures_viewed = 0
     self.tools = [
         t for t in TOOLS
         if (PARALLEL_WORKERS or t["function"]["name"] != "parallel_workers")
@@ -1405,41 +1406,61 @@ class Agent:
     self.pending_images.append({"label": label, "data_url": pic["data_url"]})
     return True
 
-  async def view_image(self, path: str, page: Any = None, region: Any = None,
-                       max_side: Any = None) -> str:
-    """Queues an image file or PDF page for the model's next turn (T-019)."""
+  async def render_picture(self, path: str, page: Any = None, region: Any = None,
+                           max_side: Any = None) -> tuple[dict[str, Any] | None, str]:
+    """Renders an image file or PDF page; returns (picture with "label", "") or (None, error)."""
     if not self.vision:
-      return "error: the declared model cannot view images; inspect the file with bash instead"
+      return None, "error: the declared model cannot view images; inspect the file with bash instead"
     resolved = self.path(path)
     try:
       data = await self.session.read_file(resolved)
     except taskbridge.TaskError as exc:
       msg = str(exc)
       if "over the 10 MB" in msg:
-        return (f"error: {path} is over 10 MB. Make a smaller copy first, for example a"
-                " downscaled PNG or a single PDF page, then view that.")
-      return f"error: cannot read {path}: {msg[:200]}"
+        return None, (f"error: {path} is over 10 MB. Make a smaller copy first, for example a"
+                      " downscaled PNG or a single PDF page, then view that.")
+      return None, f"error: cannot read {path}: {msg[:200]}"
     try:
       pic = await asyncio.to_thread(
           images.render, data, resolved,
           int(page) if page not in (None, "") else None, region,
           int(max_side) if max_side not in (None, "") else None)
     except ValueError as exc:
-      return f"error: {exc}"
+      return None, f"error: {exc}"
     except Exception as exc:  # pylint: disable=broad-except
-      return f"error: could not render {path}: {exc!r}"[:300]
+      return None, f"error: could not render {path}: {exc!r}"[:300]
     where = f" page {int(page or 1)} of {pic['pages']}" if pic.get("pages") else ""
     crop = f", region {region}" if region not in (None, "") else ""
-    label = f"{path}{where}{crop}"
-    if not self._queue_image(label, pic):
-      return (f"error: {images.MAX_PENDING} pictures are already queued for this turn;"
-              " look at those first")
-    await self.telemetry.emit("view_image", turn=self.turn_count, path=resolved,
-                              page=page, region=str(region or ""),
-                              width=pic["width"], height=pic["height"])
-    return (f"Picture of {label} ({pic['width']}x{pic['height']} px; source"
+    pic["label"] = f"{path}{where}{crop}"
+    pic["resolved"] = resolved
+    return pic, ""
+
+  @staticmethod
+  def picture_note(pic: dict[str, Any]) -> str:
+    return (f"Picture of {pic['label']} ({pic['width']}x{pic['height']} px; source"
             f" {pic['source_size'][0]}x{pic['source_size'][1]}) is attached to your next"
             f" turn.{pic['note']}")
+
+  async def view_image(self, path: str, page: Any = None, region: Any = None,
+                       max_side: Any = None) -> str:
+    """Queues an image file or PDF page for the model's next turn (T-019)."""
+    pic, err = await self.render_picture(path, page, region, max_side)
+    if pic is None:
+      return err
+    if not self._queue_image(pic["label"], pic):
+      return (f"error: {images.MAX_PENDING} pictures are already queued for this turn;"
+              " look at those first")
+    await self.telemetry.emit("view_image", turn=self.turn_count, path=pic["resolved"],
+                              page=page, region=str(region or ""),
+                              width=pic["width"], height=pic["height"])
+    note = self.picture_note(pic)
+    self.pictures_viewed = getattr(self, "pictures_viewed", 0) + 1
+    if self.pictures_viewed in (1, 10, 25):  # T-029: numbers off drawings are easy to misread
+      note += (" Before you use a number read from a picture (a dimension, elevation,"
+               " rating, schedule value), confirm it with a second look (a closer crop, another"
+               " view or another sheet that shows it) and note its source (file, sheet,"
+               " region) in your notes. An independent check reads the drawings again.")
+    return note
 
   def queue_app_images(self, tool_name: str, found: list[dict[str, str]]) -> str:
     """Queues images an app tool returned; returns a note for the tool's text result."""

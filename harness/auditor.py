@@ -14,7 +14,9 @@ from typing import Any
 import openai
 import taskbridge
 
-from harness import fulltext
+import os
+
+from harness import fulltext, images
 
 from harness.agents import (
     AUDITOR_SPECS,
@@ -43,9 +45,18 @@ from harness.llm import (
 from harness.tools import (
     AUDITOR_ALLOWED_TOOLS,
     AUDITOR_TOOLS,
+    TOOLS,
     auditor_path,
     clip,
 )
+
+# T-029: the requirements verifier checks every hard requirement from the task text, without
+# seeing the submitter's own checks; it may read drawings itself (a second reading).
+REQUIREMENTS_AUDITOR = os.environ.get("AUDITOR_REQUIREMENTS", "1").strip().lower() not in ("0", "false", "no", "off")
+_VIEW_IMAGE_TOOL = [t for t in TOOLS if t["function"]["name"] == "view_image"]
+_SUBMITTER_NOTES_RE = re.compile(
+    r"(^|/)(check_deliverables\.py|results\.json|DRAFT\.md|DECISIONS\.md|STATE\.json|AUDIT_REPORT\.md"
+    r"|vault_truth\.md|CONTRACT\.json|REQUIREMENTS\.csv|TASK_SPEC\.md)$|^/tmp/_ple_vault/(?!fulltext/)")
 
 _INSPECT_DELIV_SCRIPT = r"""
 import ast, base64, csv, hashlib, io, json, os, re, sys, zipfile
@@ -483,6 +494,15 @@ _AUDITOR_MUTATE_CMD_RE = re.compile(
 )
 
 
+def _submitter_note(agent: Any, raw_path: str) -> bool:
+  """True for the submitter's own scripts and notes, which the requirements verifier skips."""
+  resolved = agent.path(raw_path)
+  for e in agent.expected_deliverables():
+    if resolved == e or (e.endswith("/") and resolved.startswith(e)):
+      return False
+  return bool(_SUBMITTER_NOTES_RE.search(resolved) or resolved in agent.wrote_files)
+
+
 async def _run_auditor_tool(
     agent: Any,
     name: str,
@@ -490,8 +510,19 @@ async def _run_auditor_tool(
     audit_dir: str,
     audit_wrote: set[str],
     deadline: float,
+    pictures: list[dict[str, Any]] | None = None,
+    independent: bool = False,
 ) -> str:
   """Executes one sandboxed tool call for an independent auditor sub-agent."""
+  if name == "view_image" and pictures is not None:
+    if len(pictures) >= images.MAX_PENDING:
+      return f"error: {images.MAX_PENDING} pictures are already queued; look at those first"
+    pic, err = await agent.render_picture(
+        str(args.get("path") or ""), args.get("page"), args.get("region"), args.get("max_side"))
+    if pic is None:
+      return err
+    pictures.append({"label": pic["label"], "data_url": pic["data_url"]})
+    return agent.picture_note(pic)
   if name not in AUDITOR_ALLOWED_TOOLS:
     return (
         f"error: tool {name!r} is disabled inside auditors (allowed:"
@@ -560,6 +591,10 @@ async def _run_auditor_tool(
       raw_p = str(args.get("path") or "").strip()
       if not raw_p:
         return "error: path is required"
+      if independent and _submitter_note(agent, raw_p):
+        return ("error: this verifier works independently of the submitter's own scripts and"
+                " notes; build your checks from the task statement, the input documents and"
+                " the deliverables")
       audit_cand = None if raw_p.startswith("/") else auditor_path(audit_dir, raw_p)
       target = (
           audit_cand
@@ -626,20 +661,39 @@ async def _run_single_auditor(
   env_pkg_str = format_env_packages(
       agent.installed_packages, agent.missing_packages
   )
+  independent = auditor_key == "requirements"
+  vision = independent and bool(getattr(agent, "vision", False))
   sys_prompt = spec.system_prompt.format(
       workdir=agent.project_dir,
       audit_dir=audit_dir,
       env_packages=env_pkg_str,
       max_turns=max_t,
+      image_tool=", `view_image`" if vision else "",
+      image_hint=(
+          ", read that value yourself with `view_image` (crop to the part you need) and"
+          " compare it with what the deliverable uses; a difference is a defect."
+          if vision else
+          ", find it in the document text (`clause_search`) or the file itself and compare"
+          " it with what the deliverable uses; a difference is a defect."
+      ),
   )
+  tools = AUDITOR_TOOLS + (_VIEW_IMAGE_TOOL if vision else [])
+  pictures: list[dict[str, Any]] | None = [] if vision else None
   scripts = sorted(
       p for p in agent.wrote_files if p.endswith(".py") and not p.startswith("/tmp/")
   )
-  user_parts = [
-      f"Audit role: {auditor_key}",
-      f"Expected deliverable paths: {json.dumps(expected)}",
-      f"Workspace Python scripts: {json.dumps(scripts)}",
-  ]
+  if independent:
+    user_parts = [
+        "Task statement (verbatim):\n" + clip(agent.session.instruction or "", 24_000),
+        f"Deliverable paths: {json.dumps(expected)}",
+        f"Project folder: {agent.project_dir}",
+    ]
+  else:
+    user_parts = [
+        f"Audit role: {auditor_key}",
+        f"Expected deliverable paths: {json.dumps(expected)}",
+        f"Workspace Python scripts: {json.dumps(scripts)}",
+    ]
   if focus:
     user_parts.append(f"Requested audit focus: {focus}")
   if deliv_summary:
@@ -654,7 +708,9 @@ async def _run_single_auditor(
       return ""
 
   vault_blocks: list[str] = []
-  if auditor_key == "spec_and_schema":
+  if independent:
+    pass
+  elif auditor_key == "spec_and_schema":
     spec_txt = await _read_vault_clip("/tmp/_ple_vault/TASK_SPEC.md", 16_000)
     if spec_txt:
       vault_blocks.append(f"=== /tmp/_ple_vault/TASK_SPEC.md ===\n{spec_txt}")
@@ -677,12 +733,19 @@ async def _run_single_auditor(
     user_parts.append(
         "Pre-loaded Vault Reference Files:\n\n" + "\n\n".join(vault_blocks)
     )
-  user_parts.append(
-      "Key vault specs/ledgers are already pre-loaded above (also available at"
-      " `/tmp/_ple_vault/`). Immediately write and run ONE comprehensive"
-      f" Python verification script in your audit dir (`{audit_dir}`) on Turn"
-      " 1-2 to verify real files on disk, then return ONLY your JSON verdict."
-  )
+  if independent:
+    user_parts.append(
+        "List the hard requirements, gather any values you need from the input documents,"
+        f" then write and run ONE verification script in `{audit_dir}` by turn"
+        f" {max(2, max_t - 2)}, and return ONLY your JSON verdict."
+    )
+  else:
+    user_parts.append(
+        "Key vault specs/ledgers are already pre-loaded above (also available at"
+        " `/tmp/_ple_vault/`). Immediately write and run ONE comprehensive"
+        f" Python verification script in your audit dir (`{audit_dir}`) on Turn"
+        " 1-2 to verify real files on disk, then return ONLY your JSON verdict."
+    )
   msgs: list[dict[str, Any]] = [
       {"role": "system", "content": sys_prompt},
       {"role": "user", "content": "\n\n".join(user_parts)},
@@ -708,10 +771,14 @@ async def _run_single_auditor(
         status = "timeout"
         break
       turns_used = step
+      call_msgs = msgs
+      if pictures:
+        call_msgs = msgs + [images.user_message(pictures)]  # shown on this call only
+        pictures.clear()
       reply = await agent.llm.stream_subagent_turn(
           agent.session,
-          msgs,
-          AUDITOR_TOOLS,
+          call_msgs,
+          tools,
           "auto",
           AUDITOR_MAX_TOKENS,
           rem_sec,
@@ -742,7 +809,8 @@ async def _run_single_auditor(
         tool_calls_cnt += 1
         res_txt = (
             await _run_auditor_tool(
-                agent, cname, args, audit_dir, audit_wrote, deadline
+                agent, cname, args, audit_dir, audit_wrote, deadline,
+                pictures=pictures, independent=independent,
             )
             if isinstance(args, dict)
             else args
@@ -774,7 +842,7 @@ async def _run_single_auditor(
           wrap = await agent.llm.stream_subagent_turn(
               agent.session,
               msgs,
-              AUDITOR_TOOLS,
+              tools,
               "none",
               AUDITOR_MAX_TOKENS,
               rem_wrap,
@@ -832,6 +900,8 @@ async def run_independent_audit(
     selected = ["spec_and_schema", "physics_and_math"]
     if AUDITOR_INCLUDE_REPRO and "code_and_repro" in AUDITOR_SPECS:
       selected.append("code_and_repro")
+    if REQUIREMENTS_AUDITOR and (agent.session.instruction or "").strip():
+      selected.append("requirements")
 
   expected = agent.expected_deliverables()
   t0 = time.monotonic()
@@ -1014,7 +1084,8 @@ async def run_independent_audit(
     for d in merged_defects[:14]:
       loc = f"{d['file']}: " if d["file"] else ""
       hint = f" -> Fix: {d['fix_hint']}" if d["fix_hint"] else ""
-      fb_lines.append(f"- [{d['severity']}] ({d['auditor']}) {loc}{d['evidence']}{hint}")
+      req = f"{d['check']}: " if d.get("check") and d["auditor"] == "requirements" else ""
+      fb_lines.append(f"- [{d['severity']}] ({d['auditor']}) {loc}{req}{d['evidence']}{hint}")
     fb_lines.append(
         "Full report saved to `/tmp/_ple_vault/AUDIT_REPORT.md`."
         " Fix EVERY CRITICAL/MAJOR defect in your Python scripts (`solver.py` /"

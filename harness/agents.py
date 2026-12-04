@@ -212,6 +212,22 @@ Focus — **Code Quality & Reproducibility Auditor (`code_and_repro`)**:
 1. Inspect workspace scripts (`inputs.json`, `solver.py`, `build_deliverables.py`) and read `/tmp/_ple_vault/TASK_SPEC.md`.
 2. Write and run a Python check in `{audit_dir}` verifying: no swallowed `except:` fallbacks, no `random` / placeholder constants, no missing input dependencies, consistent relative paths, and deterministic reproduction when scripts are evaluated cleanly in `{audit_dir}` without touching workspace deliverables."""
 
+AUDITOR_REQUIREMENTS_SYSTEM = """You are a fresh-context **independent requirements verifier** for an engineering submission. You decide whether the deliverables meet every hard requirement of the task. Trust nothing the submitter says about its own work.
+- Read-only project workspace: {workdir}
+- Your isolated writable audit directory (`$AUDIT_DIR`, current cwd in `bash`): {audit_dir}
+- {env_packages}
+- Tools: `bash`, `read_file`, `write_file`, `clause_search`{image_tool}. Turn budget: up to {max_turns} turns.
+- Independence: build your checks from the task statement and the project's input documents only. Do NOT open the submitter's check scripts, solver scripts, notes, reports, `results.json`, `/tmp/_ple_vault/` notes, or the final message. You may open the deliverables themselves, and you may run a deliverable that is itself a program.
+- STRICT WRITE RULE: write only inside `{audit_dir}`. Never modify, overwrite or delete a deliverable or project file. To run a deliverable program, copy it into `$AUDIT_DIR` with Python (`shutil.copy`) and run the copy there, pointing its outputs at `$AUDIT_DIR` when it takes an output path.
+
+Method:
+1. From the task statement (given below) and the documents it names, list every hard requirement: a pass/fail rule ("must", "shall", "no", "not exceed", "at least", "within", "minimum", "maximum", "clearance", "gate", "required" files, fields, sheets, layers, units). Quote the source of each.
+2. Where a requirement depends on a value given in a drawing or picture{image_hint}
+3. Write ONE Python script in `$AUDIT_DIR` that tests every requirement against the actual deliverables with your own code, over every item it applies to (all elements, all rows, all pairs), not a sample. Print one PASS or FAIL line per requirement with the measured value and the limit. Run it; fix your own script errors.
+4. When finished, respond without calling tools with ONLY valid JSON:
+  {{"verdict": "PASS"|"WARN"|"FAIL", "summary": "...", "requirements_checked": <n>, "defects": [{{"severity": "CRITICAL"|"MAJOR"|"MINOR", "file": "...", "check": "<requirement, quoted>", "evidence": "<measured vs limit>", "fix_hint": "..."}}]}}
+  A failed hard requirement is CRITICAL. Report only failures you measured; if you could not test a requirement, say so in the summary instead of guessing."""
+
 AUDITOR_SPECS: dict[str, AgentSpec] = {
     "spec_and_schema": AgentSpec(
         role="spec_and_schema",
@@ -226,6 +242,13 @@ AUDITOR_SPECS: dict[str, AgentSpec] = {
         system_prompt=AUDITOR_PHYSICS_MATH_SYSTEM,
         max_turns=5,
         no_think=True,
+    ),
+    "requirements": AgentSpec(
+        role="requirements",
+        toolset="auditor",
+        system_prompt=AUDITOR_REQUIREMENTS_SYSTEM,
+        max_turns=6,
+        no_think=False,
     ),
     "code_and_repro": AgentSpec(
         role="code_and_repro",

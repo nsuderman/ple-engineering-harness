@@ -305,6 +305,15 @@ class Agent:
     initial_user = self.session.instruction
     if audit_brief:
       initial_user = f"{initial_user}\n\n{audit_brief}"
+    if ft_res.get("not_indexed_count"):
+      listed = ft_res.get("not_indexed") or []
+      more = ft_res["not_indexed_count"] - len(listed)
+      initial_user += (
+          f"\n\n[Files not in the text index: {ft_res['not_indexed_count']}"
+          f" ({ft_res.get('images', 0)} images). Open them with view_image (images, drawing"
+          " sheets, PDF pages) or bash: " + ", ".join(listed)
+          + (f", and {more} more in /tmp/_ple_vault/fulltext/NOT_INDEXED.txt" if more > 0 else "")
+          + "]")
     step1_banner = await self.workflow.init_state(
         self.session,
         self.project_dir,

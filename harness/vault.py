@@ -12,6 +12,7 @@ from typing import Any
 import taskbridge
 
 from harness.agents import AUDIT_SYSTEM, RECONCILE_SYSTEM
+from harness.readers import READERS_SRC
 from harness.config import (
     AUDIT_MAX_TOKENS,
     COMMON_PROBED_PACKAGES,
@@ -94,7 +95,7 @@ pkgs = [
 ]
 
 skip_dirs = {"output", "submission", ".git", "__pycache__", "node_modules", ".venv", "venv"}
-exts = {".md", ".txt", ".docx", ".pdf", ".xlsx", ".xlsm", ".csv", ".json", ".yaml", ".yml", ".dxf", ".xml"}
+exts = {".md", ".txt", ".docx", ".pdf", ".xlsx", ".xlsm", ".csv", ".json", ".yaml", ".yml", ".dxf", ".xml"} | EXTRA_EXTS
 candidates = []
 task_md_text = ""
 
@@ -150,6 +151,8 @@ def priority_key(item):
 candidates.sort(key=priority_key)
 
 def read_doc(fpath, ext):
+    if ext in EXTRA_EXTS:
+        return extra_text(fpath, ext, 20000)
     if ext in (".md", ".txt", ".json", ".yaml", ".yml", ".xml"):
         with open(fpath, "r", encoding="utf-8", errors="replace") as f:
             return f.read(20000)
@@ -758,7 +761,7 @@ with open("/tmp/_ple_audit/_manifest.json", "w", encoding="utf-8") as mf:
 print(f"__AUDIT_OK__ {len(docs)}")
 """
 
-_AUDIT_EXTRACT_SCRIPT = _RENDER_TAGS_HELPER + "\n" + _AUDIT_EXTRACT_SCRIPT
+_AUDIT_EXTRACT_SCRIPT = READERS_SRC + "\n" + _RENDER_TAGS_HELPER + "\n" + _AUDIT_EXTRACT_SCRIPT
 
 _VAULT_SEARCH_SCRIPT = r"""
 import base64, json, os, re, sys

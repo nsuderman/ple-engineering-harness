@@ -17,6 +17,8 @@ import base64
 import json
 from typing import Any
 
+from harness.readers import READERS_SRC
+
 FULLTEXT_DIR = "/tmp/_ple_vault/fulltext"
 
 # Runs in the task container, cwd = the session workdir. argv[1] = JSON {"budget_sec": n}.
@@ -31,7 +33,8 @@ os.makedirs(OUT, exist_ok=True)
 workdir = os.getcwd()
 MAX_CHARS = 4_000_000
 SKIP_DIRS = {"output", "submission", ".git", "__pycache__", "node_modules", ".venv", "venv"}
-DOC_EXTS = {".pdf", ".docx", ".md", ".txt", ".xlsx", ".xlsm", ".dxf", ".json", ".yaml", ".yml", ".xml", ".csv"}
+DOC_EXTS = {".pdf", ".docx", ".md", ".txt", ".xlsx", ".xlsm", ".dxf", ".json", ".yaml", ".yml", ".xml", ".csv"} | EXTRA_EXTS
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff"}
 
 def left():
     return budget - (time.monotonic() - t0)
@@ -152,6 +155,8 @@ def extract(path, ext):
         return dxf_text(path)
     if ext == ".csv":
         return csv_text(path)
+    if ext in EXTRA_EXTS:
+        return extra_text(path, ext, MAX_CHARS)
     with open(path, "r", encoding="utf-8", errors="replace") as f:
         return f.read(MAX_CHARS)
 
@@ -209,11 +214,31 @@ for d in docs:
     index.append({"id": d["id"], "rel": d["rel"], "status": d["status"], "chars": len(txt), "complete": complete})
 with open(os.path.join(OUT, "INDEX.json"), "w", encoding="utf-8") as f:
     json.dump(index, f, indent=1)
+# Files the index does not hold, so the model knows to open them another way.
+indexed = {i["rel"] for i in index if i.get("chars")}
+not_indexed, images = [], 0
+for root, dirs, files in os.walk(workdir):
+    dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
+    for fn in sorted(files):
+        if fn.startswith("."):
+            continue
+        rel = os.path.relpath(os.path.join(root, fn), workdir)
+        ext = os.path.splitext(fn)[1].lower()
+        if rel in indexed or fn.lower() == "task.md":
+            continue
+        if ext in IMAGE_EXTS:
+            images += 1
+        not_indexed.append(rel)
+with open(os.path.join(OUT, "NOT_INDEXED.txt"), "w", encoding="utf-8") as f:
+    f.write("\n".join(not_indexed))
 done = sum(1 for i in index if i.get("chars"))
-print("FULLTEXT_RESULT:" + json.dumps({"docs": len(index), "written": done,
+print("FULLTEXT_RESULT:" + json.dumps({"not_indexed": not_indexed[:40], "not_indexed_count": len(not_indexed),
+      "images": images, "docs": len(index), "written": done,
       "complete": sum(1 for i in index if i.get("complete")), "chars": sum(i.get("chars", 0) for i in index),
       "seconds": round(time.monotonic() - t0, 1)}))
 '''
+
+_BUILD_SCRIPT = READERS_SRC + _BUILD_SCRIPT
 
 # Runs in the task container. argv[1] = JSON request.
 _SEARCH_SCRIPT = r'''

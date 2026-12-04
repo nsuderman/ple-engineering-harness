@@ -61,7 +61,9 @@ run_auditor. The container has no internet access.{mcp}
 {env_packages}
 
 Documents: `/tmp/_ple_vault/` holds the task spec, a conflict summary and short excerpt notes per document. The complete text \
-of every document is in `/tmp/_ple_vault/fulltext/`; use `clause_search` for any requirement: it returns the document, \
+of every readable document (including emails, calendars, slides and CAD/BIM summaries) is in `/tmp/_ple_vault/fulltext/`; \
+files it could not read (images, drawings, binaries) are listed in `/tmp/_ple_vault/fulltext/NOT_INDEXED.txt`: open those \
+with view_image or bash. Use `clause_search` for any requirement: it returns the document, \
 status, clause heading and page, so every citation names document + clause. Never cite superseded or cancelled documents.
 
 {workflow_block}

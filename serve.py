@@ -266,9 +266,49 @@ class Agent:
 
   async def missing_deliverables(self) -> list[str]:
     """Returns expected deliverable paths that are missing or zero-byte."""
-    return await self.guardrails.missing_deliverables(
+    missing = await self.guardrails.missing_deliverables(
         self.session, self.session.instruction or "", self.project_dir
     )
+    self.last_missing = list(missing)
+    return missing
+
+  def deliverables_block(self) -> str:
+    """The deliverable list the graders' final message should always carry."""
+    expected = self.expected_deliverables()
+    missing = set(getattr(self, "last_missing", expected))
+    if expected:
+      rows = [f"- {p}" + (" (missing)" if p in missing else "") for p in expected]
+    else:
+      rows = [f"- {p}" for p in sorted(getattr(self, "wrote_files", ()) or ())
+              if str(p).startswith("/") and not str(p).startswith("/tmp/")][:15]
+    return "Deliverables:\n" + "\n".join(rows) if rows else ""
+
+  def final_answer(self, text: str = "") -> str:
+    """The model's answer, with the deliverable list appended when it does not name them all.
+
+    With no answer (a timeout, crash or cancel), the latest substantial summary the model wrote
+    stands in for it, so the graders never get a stray mid-run sentence or nothing at all.
+    """
+    body = (text or "").strip() or getattr(self, "summary_text", "")
+    block = self.deliverables_block()
+    named = all(posixpath.basename(p) in body for p in self.expected_deliverables())
+    if block and not (body and named and self.expected_deliverables()):
+      body = f"{body}\n\n{block}" if body else block
+    return body or "(no summary was written)"
+
+  async def closing_message(self, text: str = "") -> str:
+    """`final_answer` after re-checking the deliverables (packaging may have just built them)."""
+    try:
+      await self.missing_deliverables()
+    except Exception:
+      pass
+    return self.final_answer(text)
+
+  def note_text(self, text: str) -> None:
+    """Keeps the latest substantial model text and refreshes the fallback final message."""
+    if len(text) >= 200 or not getattr(self, "summary_text", ""):
+      self.summary_text = text.strip()
+    self.session.final_message = self.final_answer()
 
   async def run(self) -> str:
     """Runs the Lead Architect tool-calling loop until completion."""
@@ -369,6 +409,7 @@ class Agent:
       )
 
     nudges, head, force_no_think_next = 0, "", False
+    self.session.final_message = self.final_answer(getattr(self, "summary_text", ""))
     self._ckpt_step = self.workflow.current_step if self.workflow.enabled else ""
     while True:
       self.turn_count += 1
@@ -438,7 +479,7 @@ class Agent:
             f" {len(reply.reasoning)} reasoning chars, break #{self.loop_breaks})"
         )
         if self.loop_breaks >= 5:
-          return self.session.final_message
+          return await self.closing_message()
         if (
             self.loop_breaks >= 2
             and len(self.messages) > 12
@@ -468,7 +509,7 @@ class Agent:
         self.messages.append(msg)
       text = visible(head + reply.text)
       if text:
-        self.session.final_message = text
+        self.note_text(text)
 
       if not reply.calls:
         if (
@@ -529,7 +570,7 @@ class Agent:
               wrote_count=len(self.wrote_files),
               turns_since_write=self.turns_since_write,
           )
-          return text or self.session.final_message
+          return await self.closing_message(text)
         nudges += 1
         self.messages.append({
             "role": "user",
@@ -971,8 +1012,11 @@ class Agent:
         "role": "user",
         "content": (
             f"{why} Stop working now. Do NOT call any tools; reply in plain"
-            " text only with your final summary: what you delivered, exact"
-            f" paths, and key results.{on_disk}"
+            " text only with your final answer, which the graders read: first"
+            " your determination or answer to the task's question, then the key"
+            " figures with units, the exact path of every file you delivered,"
+            " and any app/record actions you took (with their IDs). Say plainly"
+            f" what is unfinished.{on_disk}"
         ),
     })
     left = self.session.time_left()
@@ -996,7 +1040,7 @@ class Agent:
       text = visible(reply.text) or visible(reply.reasoning)[:2500]
     except (CutOff, openai.OpenAIError, OutOfTime):
       text = ""
-    return text or self.session.final_message
+    return await self.closing_message(text)
 
   async def connect_mcp(self) -> str:
     """Connects to the task's MCP servers and registers their tools."""
@@ -1251,7 +1295,7 @@ class Agent:
                   "\n[NOTE: extract/inspect scripts after the first two do not count as"
                   " progress. The full text of every document is already in"
                   " /tmp/_ple_vault/fulltext/ (clause_search); spend the turns on"
-                  " build_deliverables.py / solver.py.]"
+                  " your build scripts (the build_commands in CONTRACT.json).]"
               )
           else:
             self._wrote_this_turn = True
@@ -1842,9 +1886,15 @@ async def solve(session: taskbridge.Session) -> str:
       )
   agent = Agent(session)
   try:
-    return await agent.run()
+    answer = await agent.run()
   finally:
     await agent.package_safety_net("exit")
+  if "(missing)" in (answer or ""):
+    # The exit packaging may have just built a deliverable the message lists as missing.
+    stale = agent.deliverables_block()
+    await agent.missing_deliverables()
+    answer = answer.replace(stale, agent.deliverables_block())
+  return answer
 
 
 if __name__ == "__main__":

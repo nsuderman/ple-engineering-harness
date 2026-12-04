@@ -77,17 +77,23 @@ shows you the result; you cannot finish while it fails.
 - Call `load_skill` for a step or format checklist (`fmt_dxf_ezdxf`, `fmt_excel_openpyxl`, `fmt_csv_md_zip`).
 - You have about {minutes} minutes in total. The current step, time left and checker status appear after tool outputs.
 
-When all deliverables are verified on disk and the checker passes, answer without calling a tool: list exact output paths \
-and key results."""
+- If the task leaves an output format open, use one graders can read directly: .docx, .xlsx, .pdf, .md, .csv or .json.
+
+When all deliverables are verified on disk and the checker passes, answer without calling a tool. The graders read this \
+answer: start with your determination or answer to the task's question, then the key figures with units, the exact path \
+of every output file, and any app/record actions you took (with their IDs)."""
 
 WORKFLOW_CALC = """Workflow (calculation / design package). The harness tracks the step in `/tmp/_ple_vault/STATE.json`:
-1. `contract`: write `/tmp/_ple_vault/CONTRACT.json` (deliverable schema, governing overrides, hard constraints, objective), \
+1. `contract`: write `/tmp/_ple_vault/CONTRACT.json` (deliverable schema, governing overrides, hard constraints, objective, \
+and `build_commands`: the shell commands that regenerate every deliverable from the inputs), \
 `<project_dir>/check_deliverables.py` (checks the schema the task specifies) and `/tmp/_ple_vault/REQUIREMENTS.csv` (every \
 requirement with doc_id + clause; keep appending to it).
-2. `draft`: write `build_deliverables.py` reading a first `results.json` of best current values, run it, and get every \
-deliverable on disk in its final format, passing the checker. Build any register / design basis from REQUIREMENTS.csv.
-3. `refine`: write `solver.py` from the parsed project data and governing criteria, run \
-`python3 solver.py && python3 build_deliverables.py && python3 check_deliverables.py`, and repeat until the values are right.
+2. `draft`: write the build script(s) that read a first `<project_dir>/results.json` of best current values (by default \
+`build_deliverables.py`; a program the task asks for is itself part of the build), run them, and get every deliverable \
+on disk in its final format, passing the checker. Fill any requirement-tracing table or basis note the task asks for \
+from REQUIREMENTS.csv.
+3. `refine`: compute the values from the parsed project data and governing criteria (by default in `solver.py`, writing \
+`results.json`), rerun the `build_commands` and `python3 check_deliverables.py`, and repeat until the values are right.
 4. `audit_fix`: `run_auditor()`, fix every CRITICAL/MAJOR finding at its root, rebuild, recheck, finish."""
 
 WORKFLOW_DOCUMENT = """Workflow (document / review / reply task). The harness tracks the step in `/tmp/_ple_vault/STATE.json`:
@@ -120,9 +126,9 @@ All project excerpts and reference context are already pasted verbatim in the us
 You are a licensed principal engineering auditor preparing a dense technical brief for a solver engineer.
 From the pasted project documents and reference spec below, extract with exact citations:
 ### 1. GOVERNING VS SUPERSEDED: Identify effective dates, AHJ letters, addenda, RFIs, and building IDs; list which documents govern vs which are superseded/cancelled/other-building distractors.
-### 2. HARD CONSTRAINTS & CRITERIA: Every numeric limit, code clause, design condition (ambient/wet-bulb, loads, voltage, wind speed, clearances, caps, financial rates), exact units, and source filename.
+### 2. HARD CONSTRAINTS & CRITERIA: Every numeric limit, code clause, design condition (environmental and site conditions, loads, ratings, clearances, caps, financial rates), exact units, and source filename.
 ### 3. DELIVERABLE SPECIFICATION: Exact output file names, zip contents, Excel workbook/sheet/column names, DXF layers/entities, PDF/report sections, CSV schemas, and constraint register format.
-### 4. DATA & EQUIPMENT FACTS: Equipment/vendor tables, ratings, capacities, pricing/LCC inputs, and large CSV/Excel data file paths with their exact column headers.
+### 4. DATA & EQUIPMENT FACTS: Equipment/vendor tables, ratings, capacities, pricing/cost inputs, and large CSV/Excel data file paths with their exact column headers.
 Be concise, exact, and purely factual. Do not invent values not shown in the text."""
 
 WORKER_SYSTEM = """You are a specialist physical-engineering sub-worker assisting a lead engineer.
@@ -146,7 +152,7 @@ SUBAGENT_SYSTEM = """You are a tool-using specialist physical-engineering sub-ag
 QA_SYSTEM = """You are an independent QA peer-reviewer checking an engineering submission package before final handoff.
 Compare the full task specification against the programmatically inspected deliverable inventory below.
 Check strictly for:
-- Exact filename and archive-member mismatches against the specification (missing plants/buildings, missing sheets, missing register or design basis files)
+- Exact filename and archive-member mismatches against the specification (missing units/cases/variants, missing sheets, missing required supporting files)
 - Fabricated, hardcoded, placeholder, or duplicated numbers shown in the sample spreadsheet rows or suspiciously tiny/sparse row counts
 - Missing required CAD layers, empty/generic schedule text, or unaddressed addenda/RFIs
 - Violated hard engineering constraints, missing declared bases, or unit/header mismatches
@@ -167,12 +173,12 @@ Be dense, exact, and factual. Cite `[[doc_id]]` / filenames on every claim."""
 SCRIPT_AUDIT_SYSTEM = """You are an independent licensed engineering code and physics auditor.
 Inspect the agent's Python solver script(s) and execution output against the task specification.
 Hunt strictly for SILENT ENGINEERING BUGS that pass Python syntax without crashing:
-- Inverted percentiles or design extremes (e.g., 1st percentile cold winter value instead of 99th percentile hot summer value, min vs max)
+- Inverted percentiles or design extremes (the wrong tail of a distribution for the governing condition: min vs max, low vs high percentile)
 - Unit conversion errors (e.g., kip vs lbf, gal vs kgal, BTU/h vs kW, ft vs in, psf vs plf, C vs F, psi vs inHg)
-- Superseded revision files or wrong building/plant data used instead of governing addenda/RFIs
+- Superseded revision files or wrong building/unit/case data used instead of governing addenda/RFIs
 - Swallowed exceptions (`except:`/`except Exception:`) hiding attribute errors, missing data, or failed parses
 - Hardcoded placeholder constants or copy-pasted values not derived from source data files
-- Formula/economic errors (missing annual hours, discount/LCC factors, sign errors, unchecked hard constraints)
+- Formula/economic errors (missing time or period weighting, discounting/escalation factors, sign errors, unchecked hard constraints)
 If the calculations and scripts appear physically sound and data-driven with no material bugs, respond with the single word: PASS
 Otherwise start with `ISSUES:` followed by concise bullet points citing the exact script filename, line/expression, and required fix."""
 
@@ -191,25 +197,25 @@ AUDITOR_SPEC_SCHEMA_SYSTEM = _AUDITOR_BASE_RULES + """
 Focus — **Spec, Schema & Authority Auditor (`spec_and_schema`)**:
 1. Read `/tmp/_ple_vault/TASK_SPEC.md`, `/tmp/_ple_vault/CONFLICTS.md`, and `/tmp/_ple_vault/vault_truth.md` (and use `vault_search` when needed).
 2. Write and run an independent Python verification script in `{audit_dir}` that opens EVERY requested deliverable (including unpacking `.zip` archives) and checks verbatim compliance against `TASK_SPEC.md`:
-   - Exact filenames and archive members (flag missing items/units/plants or stray empty/hidden files like `.keep`).
-   - DXF files (`ezdxf`): exact required layers, modelspace entities (`LWPOLYLINE`/blocks), exact schedule row prefixes/tags/keys (e.g. unit rows + plant/summary rows), and distinct non-identical contents across units/plants.
-   - Excel workbooks (`openpyxl`): exact required sheet names, keys/column headers, minimum/complete row counts (e.g. annual hours sum, off-design row counts), non-empty calculated values, and distinct per-unit/per-plant values.
+   - Exact filenames and archive members (flag missing items/units/cases or stray empty/hidden files like `.keep`).
+   - DXF files (`ezdxf`): exact required layers, modelspace entities (`LWPOLYLINE`/blocks), exact schedule row prefixes/tags/keys (e.g. item rows + summary rows), and distinct non-identical contents across units/cases.
+   - Excel workbooks (`openpyxl`): exact required sheet names, keys/column headers, minimum/complete row counts (e.g. totals that must sum to a stated value, one row per required case), non-empty calculated values, and distinct per-unit/per-case values.
    - CSV files: exact column headers and completeness against all required constraints/clauses/items (not just 1-2 rows!).
    - Markdown/PDF/DOCX reports: substantial populated engineering content, required basis lines, and explicit conflict resolutions citing `#status/active` governing documents (flagging any `#status/superseded` or cancelled document cited as authority)."""
 
 AUDITOR_PHYSICS_MATH_SYSTEM = _AUDITOR_BASE_RULES + """
 
 Focus — **Physics, Math & Optimality Auditor (`physics_and_math`)**:
-1. Read `/tmp/_ple_vault/vault_truth.md`, `/tmp/_ple_vault/CONFLICTS.md`, `results.json`, and workspace scripts (`solver.py`, `build_deliverables.py`) alongside the generated deliverables.
+1. Read `/tmp/_ple_vault/vault_truth.md`, `/tmp/_ple_vault/CONFLICTS.md`, `results.json`, and the workspace build scripts (the `build_commands` in `/tmp/_ple_vault/CONTRACT.json`; by default `solver.py` and `build_deliverables.py`) alongside the generated deliverables.
 2. Write and run an independent Python verification script in `{audit_dir}` checking:
-   - **Data-driven integrity (CRITICAL):** Did `solver.py` actually load and compute from parsed project data files, or did it silently fall back via `except:` to empty dicts, `import random`, or hardcoded placeholder constants?
-   - **Physical & dimensional laws:** Conservation of mass/water/energy/flow/load balance, dimensional consistency (`kip` vs `lbf`, `gal` vs `kgal`, `BTU/h` vs `kW`, `ft` vs `in`, `psf` vs `plf`, `C` vs `F`), non-inverted percentiles/design extremes (e.g., 99%/99.6% hot summer vs 1% cold winter), and exact numerical consistency between `results.json` and deliverable tables/drawings.
+   - **Data-driven integrity (CRITICAL):** Did the solver/build scripts actually load and compute from parsed project data files, or did it silently fall back via `except:` to empty dicts, `import random`, or hardcoded placeholder constants?
+   - **Physical & dimensional laws:** Conservation of mass/water/energy/flow/load balance, dimensional consistency (`kip` vs `lbf`, `gal` vs `kgal`, `BTU/h` vs `kW`, `ft` vs `in`, `psf` vs `plf`, `C` vs `F`), non-inverted percentiles/design extremes (the governing tail for each condition checked), and exact numerical consistency between `results.json` and deliverable tables/drawings.
    - **Hard constraints & `O'` optimality:** Independently verify every hard constraint margin (`G=0` fails the task!) and check whether design variables were genuinely swept/optimized rather than left at arbitrary defaults."""
 
 AUDITOR_CODE_REPRO_SYSTEM = _AUDITOR_BASE_RULES + """
 
 Focus — **Code Quality & Reproducibility Auditor (`code_and_repro`)**:
-1. Inspect workspace scripts (`inputs.json`, `solver.py`, `build_deliverables.py`) and read `/tmp/_ple_vault/TASK_SPEC.md`.
+1. Inspect `inputs.json` and the workspace build scripts (the `build_commands` in `/tmp/_ple_vault/CONTRACT.json`; by default `solver.py` and `build_deliverables.py`) and read `/tmp/_ple_vault/TASK_SPEC.md`.
 2. Write and run a Python check in `{audit_dir}` verifying: no swallowed `except:` fallbacks, no `random` / placeholder constants, no missing input dependencies, consistent relative paths, and deterministic reproduction when scripts are evaluated cleanly in `{audit_dir}` without touching workspace deliverables."""
 
 AUDITOR_REQUIREMENTS_SYSTEM = """You are a fresh-context **independent requirements verifier** for an engineering submission. You decide whether the deliverables meet every hard requirement of the task. Trust nothing the submitter says about its own work.

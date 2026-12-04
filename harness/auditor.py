@@ -256,14 +256,14 @@ for fp, labels in xlsx_fingerprints.items():
     distinct_names = {os.path.basename(lb.split(" -> ")[-1]) for lb in labels}
     if len(distinct_names) >= 2:
         defects.append(
-            f"Identical/duplicated workbook data across {labels} — each unit/plant/case workbook must contain its own distinct computed values."
+            f"Identical/duplicated workbook data across {labels} — each unit/case workbook must contain its own distinct computed values."
         )
 
 for fp, labels in dxf_fingerprints.items():
     distinct_names = {os.path.basename(lb.split(" -> ")[-1]) for lb in labels}
     if len(distinct_names) >= 2:
         defects.append(
-            f"Identical/duplicated DXF drawing data across {labels} — each unit/plant/case drawing must contain its own distinct equipment/schedule values."
+            f"Identical/duplicated DXF drawing data across {labels} — each unit/case drawing must contain its own distinct equipment/schedule values."
         )
 
 out_obj = {"defects": defects, "summary": summary[:30]}
@@ -1319,8 +1319,8 @@ async def run_independent_audit(
       fb_lines.append(f"- [{d['severity']}] ({d['auditor']}) {loc}{req}{d['evidence']}{hint}")
     fb_lines.append(
         "Full report saved to `/tmp/_ple_vault/AUDIT_REPORT.md`."
-        " Fix EVERY CRITICAL/MAJOR defect in your Python scripts (`solver.py` /"
-        " `build_deliverables.py`), EXECUTE them via `bash` to rebuild the"
+        " Fix EVERY CRITICAL/MAJOR defect at its root in your build scripts (the"
+        " `build_commands` in CONTRACT.json), EXECUTE them via `bash` to rebuild the"
         " deliverables on disk, and verify before finishing."
     )
     formatted_feedback = "\n".join(fb_lines)

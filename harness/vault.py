@@ -742,7 +742,7 @@ dec_lines = [
     "Use `vault_tag(target='DECISIONS.md', note=...)` to persist locked design parameters, resolved conflicts, and verified checks across compaction.\n",
     "## Locked Design Basis & Governing Parameters\n- (pending Turn-0 reconciliation & Stage-1 verification)\n",
     "## Resolved Conflicts\n- (pending)\n",
-    "## Deliverable Contract Checklist\n- Check `/tmp/_ple_vault/TASK_SPEC.md` verbatim before writing `build_deliverables.py`.\n",
+    "## Deliverable Contract Checklist\n- Check `/tmp/_ple_vault/TASK_SPEC.md` verbatim before writing the build scripts.\n",
     "## Verification Notes\n- (pending)\n",
 ]
 with open("/tmp/_ple_vault/DECISIONS.md", "w", encoding="utf-8") as dec_f:
@@ -1588,7 +1588,7 @@ class VaultManager:
         " Do NOT write single-file `extract_*.py` scripts; use `vault_search`"
         " or spawn ONE `parallel_workers` batch to parse raw Excel/CSV tables"
         " concurrently into `/tmp/_ple_sub/`, consolidate `inputs.json`, then"
-        " run `solver.py` -> `results.json` -> `build_deliverables.py`."
+        " run the solver -> `results.json` -> build steps (CONTRACT.json `build_commands`)."
     )
     return "\n\n".join(parts), pkgs, missing_pkgs, task_md_brief
 

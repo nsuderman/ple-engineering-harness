@@ -236,7 +236,7 @@ def is_repeating(text: str) -> bool:
 
 
 def is_repeating_code(text: str) -> bool:
-  """Detects degenerate loops in JSON/code tool arguments without blocking normal multi-plant scripts."""
+  """Detects degenerate loops in JSON/code tool arguments without blocking normal multi-case scripts."""
   if not text or len(text) < 1800:
     return False
   if (
@@ -948,6 +948,7 @@ class LLMRuntime:
   ) -> Reply:
     """Streams one main-agent completion with retries and auto-remedy."""
     waits = iter(RETRY_WAITS)
+    tries = 0
     while True:
       try:
         reply = await self.stream_main(
@@ -977,10 +978,13 @@ class LLMRuntime:
         raise
       except (openai.APIError, StreamCut) as exc:
         failure = exc
-      wait = next(waits, None)
-      if wait is None:
-        raise failure
+      # After the schedule, keep retrying at its longest wait while time remains (an outage or
+      # rate limit can outlast four minutes); with no deadline, give up after 10 tries.
+      tries += 1
+      wait = next(waits, RETRY_WAITS[-1])
       left = session.time_left()
+      if left is None and tries >= 10:
+        raise failure
       if left is not None and left - wait < reserve:
         await session.log(
             f"model call failed ({str(failure)[:300]}); no time left to wait"

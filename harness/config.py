@@ -1,0 +1,343 @@
+"""Effort profiles, environment overrides, and global runtime constants."""
+
+from __future__ import annotations
+
+import os
+import re
+from typing import Any
+
+MODEL = os.environ.get("MODEL_NAME", "")
+# The model's highest reasoning level: max for Claude, GLM, GPT-6 and
+# DeepSeek-V4, high for the others (Gemini refuses max). REASONING_EFFORT
+# overrides it.
+MAX_EFFORT_MODELS = ("claude", "glm", "gpt-6", "deepseek-v4")
+_REASON_ORDER = {"minimal": 0, "low": 1, "medium": 2, "high": 3, "max": 4}
+
+COMMON_PROBED_PACKAGES = (
+    "numpy",
+    "scipy",
+    "pandas",
+    "openpyxl",
+    "ezdxf",
+    "reportlab",
+    "pdfplumber",
+    "pypdf",
+    "fitz",
+    "docx",
+    "ifcopenshell",
+    "shapely",
+    "yaml",
+)
+
+EFFORT_PROFILES: dict[str, dict[str, Any]] = {
+    "low": {
+        "reasoning_effort": "low",
+        "max_output_tokens": 10240,
+        "max_turns": 40,
+        "stall_warn_turns": 7,
+        "stall_gate_turns": 11,
+        "stall_stop_turns": 18,
+        "audit_max_tokens": 2400,
+        "reconcile_max_tokens": 4096,
+        "qa_max_tokens": 1800,
+        "worker_default_tokens": 1800,
+        "worker_cap_tokens": 2560,
+        "subagent_max_turns": 6,
+        "subagent_max_workers": 3,
+        "subagent_timeout_sec": 300,
+        "subagent_reasoning_effort": "low",
+        "subagent_no_think": True,
+        "auditor_max_turns": 5,
+        "auditor_timeout_sec": 240,
+        "auditor_max_tokens": 2048,
+        "auditor_no_think": True,
+        "auditor_max_rounds": 2,
+        "auditor_include_repro": False,
+        "max_reasoning_chars": 14000,
+    },
+    "medium": {
+        "reasoning_effort": "medium",
+        "max_output_tokens": 16384,
+        "max_turns": 60,
+        "stall_warn_turns": 10,
+        "stall_gate_turns": 15,
+        "stall_stop_turns": 22,
+        "audit_max_tokens": 3072,
+        "reconcile_max_tokens": 4096,
+        "qa_max_tokens": 2200,
+        "worker_default_tokens": 2048,
+        "worker_cap_tokens": 3072,
+        "subagent_max_turns": 6,
+        "subagent_max_workers": 3,
+        "subagent_timeout_sec": 360,
+        "subagent_reasoning_effort": "low",
+        "subagent_no_think": True,
+        "auditor_max_turns": 5,
+        "auditor_timeout_sec": 240,
+        "auditor_max_tokens": 2560,
+        "auditor_no_think": True,
+        "auditor_max_rounds": 2,
+        "auditor_include_repro": True,
+        "max_reasoning_chars": 16000,
+    },
+    "high": {
+        "reasoning_effort": "high",
+        "max_output_tokens": 16384,
+        "max_turns": 85,
+        "stall_warn_turns": 12,
+        "stall_gate_turns": 18,
+        "stall_stop_turns": 28,
+        "audit_max_tokens": 3584,
+        "reconcile_max_tokens": 4096,
+        "qa_max_tokens": 2560,
+        "worker_default_tokens": 2560,
+        "worker_cap_tokens": 3584,
+        "subagent_max_turns": 8,
+        "subagent_max_workers": 4,
+        "subagent_timeout_sec": 480,
+        "subagent_reasoning_effort": "medium",
+        "subagent_no_think": False,
+        "auditor_max_turns": 6,
+        "auditor_timeout_sec": 300,
+        "auditor_max_tokens": 3072,
+        "auditor_no_think": False,
+        "auditor_max_rounds": 3,
+        "auditor_include_repro": True,
+        "max_reasoning_chars": 24000,
+    },
+    "max": {
+        "reasoning_effort": "max",
+        "max_output_tokens": 32000,
+        "max_turns": 110,
+        "stall_warn_turns": 14,
+        "stall_gate_turns": 20,
+        "stall_stop_turns": 30,
+        "audit_max_tokens": 4096,
+        "reconcile_max_tokens": 4096,
+        "qa_max_tokens": 3200,
+        "worker_default_tokens": 3072,
+        "worker_cap_tokens": 4096,
+        "subagent_max_turns": 10,
+        "subagent_max_workers": 4,
+        "subagent_timeout_sec": 600,
+        "subagent_reasoning_effort": "medium",
+        "subagent_no_think": False,
+        "auditor_max_turns": 6,
+        "auditor_timeout_sec": 360,
+        "auditor_max_tokens": 3584,
+        "auditor_no_think": False,
+        "auditor_max_rounds": 3,
+        "auditor_include_repro": True,
+        "max_reasoning_chars": 32000,
+    },
+}
+
+
+def resolve_effort_profile(
+    effort_name: str | None = None,
+    model: str | None = None,
+    env: Any = None,
+) -> dict[str, Any]:
+  """Resolves the active `HARNESS_EFFORT` profile with optional env overrides."""
+  env_map = os.environ if env is None else env
+  raw = (
+      effort_name
+      if effort_name is not None
+      else env_map.get("HARNESS_EFFORT", "high")
+  )
+  name = (raw or "high").strip().lower()
+  if name not in EFFORT_PROFILES:
+    name = "high"
+  prof = dict(EFFORT_PROFILES[name])
+  prof["harness_effort"] = name
+  mdl = (
+      model if model is not None else env_map.get("MODEL_NAME", MODEL)
+  ).lower()
+  explicit_reason = (env_map.get("REASONING_EFFORT") or "").strip()
+  if explicit_reason:
+    reasoning = explicit_reason
+  else:
+    reasoning = prof["reasoning_effort"]
+    if reasoning == "max" and not any(m in mdl for m in MAX_EFFORT_MODELS):
+      reasoning = "high"
+  prof["reasoning_effort"] = reasoning
+
+  def _int_override(env_key: str, prof_key: str) -> int:
+    val = (env_map.get(env_key) or "").strip()
+    return int(val) if val else int(prof[prof_key])
+
+  prof["max_output_tokens"] = _int_override(
+      "MAX_OUTPUT_TOKENS", "max_output_tokens"
+  )
+  prof["max_turns"] = _int_override("MAX_TURNS", "max_turns")
+  prof["stall_warn_turns"] = _int_override(
+      "STALL_WARN_TURNS", "stall_warn_turns"
+  )
+  prof["stall_gate_turns"] = _int_override(
+      "STALL_GATE_TURNS", "stall_gate_turns"
+  )
+  prof["stall_stop_turns"] = _int_override(
+      "STALL_STOP_TURNS", "stall_stop_turns"
+  )
+  prof["audit_max_tokens"] = _int_override(
+      "AUDIT_MAX_TOKENS", "audit_max_tokens"
+  )
+  prof["reconcile_max_tokens"] = _int_override(
+      "RECONCILE_MAX_TOKENS", "reconcile_max_tokens"
+  )
+  prof["qa_max_tokens"] = _int_override("QA_MAX_TOKENS", "qa_max_tokens")
+  prof["worker_default_tokens"] = _int_override(
+      "WORKER_DEFAULT_TOKENS", "worker_default_tokens"
+  )
+  prof["worker_cap_tokens"] = _int_override(
+      "WORKER_CAP_TOKENS", "worker_cap_tokens"
+  )
+  prof["subagent_max_turns"] = _int_override(
+      "SUBAGENT_MAX_TURNS", "subagent_max_turns"
+  )
+  prof["subagent_max_workers"] = _int_override(
+      "SUBAGENT_MAX_WORKERS", "subagent_max_workers"
+  )
+  prof["subagent_timeout_sec"] = _int_override(
+      "SUBAGENT_TIMEOUT_SEC", "subagent_timeout_sec"
+  )
+  raw_sub_reason = (env_map.get("SUBAGENT_REASONING_EFFORT") or "").strip().lower()
+  sub_reason = raw_sub_reason or str(prof["subagent_reasoning_effort"]).lower()
+  parent_reason = str(reasoning).lower()
+  if sub_reason in _REASON_ORDER and parent_reason in _REASON_ORDER:
+    if _REASON_ORDER[sub_reason] > _REASON_ORDER[parent_reason]:
+      sub_reason = parent_reason
+  prof["subagent_reasoning_effort"] = sub_reason
+
+  def _bool_override(env_key: str, prof_key: str) -> bool:
+    raw_val = (env_map.get(env_key) or "").strip().lower()
+    if raw_val in ("1", "true", "yes"):
+      return True
+    if raw_val in ("0", "false", "no"):
+      return False
+    return bool(prof.get(prof_key, False))
+
+  prof["subagent_no_think"] = _bool_override(
+      "SUBAGENT_NO_THINK", "subagent_no_think"
+  )
+  prof["auditor_max_turns"] = _int_override(
+      "AUDITOR_MAX_TURNS", "auditor_max_turns"
+  )
+  prof["auditor_timeout_sec"] = _int_override(
+      "AUDITOR_TIMEOUT_SEC", "auditor_timeout_sec"
+  )
+  prof["auditor_max_tokens"] = _int_override(
+      "AUDITOR_MAX_TOKENS", "auditor_max_tokens"
+  )
+  prof["auditor_no_think"] = _bool_override(
+      "AUDITOR_NO_THINK", "auditor_no_think"
+  )
+  prof["auditor_max_rounds"] = _int_override(
+      "AUDITOR_MAX_ROUNDS", "auditor_max_rounds"
+  )
+  prof["auditor_include_repro"] = _bool_override(
+      "AUDITOR_INCLUDE_REPRO", "auditor_include_repro"
+  )
+  prof["max_reasoning_chars"] = _int_override(
+      "MAX_REASONING_CHARS", "max_reasoning_chars"
+  )
+  return prof
+
+
+_PROFILE = resolve_effort_profile()
+HARNESS_EFFORT = _PROFILE["harness_effort"]
+EFFORT = _PROFILE["reasoning_effort"]
+DEFAULT_MAX_OUTPUT_TOKENS = _PROFILE["max_output_tokens"]
+MAX_REASONING_CHARS = _PROFILE["max_reasoning_chars"]
+_TEMP_ENV = os.environ.get("TEMPERATURE", "").strip()
+TEMPERATURE_OPT: dict[str, Any] = (
+    {"temperature": float(_TEMP_ENV)} if _TEMP_ENV else {}
+)
+_FREQ_ENV = os.environ.get("FREQUENCY_PENALTY", "").strip()
+FREQ_PENALTY_OPT: dict[str, Any] = (
+    {"frequency_penalty": float(_FREQ_ENV)} if _FREQ_ENV else {}
+)
+RESPONSES_MODELS = ("gpt-6",)
+RESPONSES_ONLY = re.compile(
+    r"/v1/responses|not supported.{0,80} in /v1/chat/completions"
+)
+CACHE_MARK = "claude" in MODEL.lower()
+COMPACT_AT_TOKENS = int(os.environ.get("COMPACT_AT_TOKENS", "150000"))
+TOOL_RESULT_CHARS = 30_000
+TOOL_SPILL_CHARS = 30_000
+DIRECT_MCP_CHARS = 40_000
+MAX_TOOLS = 128
+KEEP_RECENT_RESULTS = 12
+KEEP_FULL_TOOL_RESULTS = 6
+TRIM_TOOL_RESULT_CHARS = 1800
+PARALLEL_AUDIT_WORKERS = int(os.environ.get("PARALLEL_AUDIT_WORKERS", "4"))
+FINISH_MARGIN_SEC = 180
+MAX_TURNS = _PROFILE["max_turns"]
+STALL_WARN_TURNS = _PROFILE["stall_warn_turns"]
+STALL_GATE_TURNS = _PROFILE["stall_gate_turns"]
+STALL_STOP_TURNS = _PROFILE["stall_stop_turns"]
+AUDIT_MAX_TOKENS = _PROFILE["audit_max_tokens"]
+RECONCILE_MAX_TOKENS = _PROFILE["reconcile_max_tokens"]
+QA_MAX_TOKENS = _PROFILE["qa_max_tokens"]
+WORKER_DEFAULT_TOKENS = _PROFILE["worker_default_tokens"]
+WORKER_CAP_TOKENS = _PROFILE["worker_cap_tokens"]
+SUBAGENT_MAX_TURNS = _PROFILE["subagent_max_turns"]
+SUBAGENT_MAX_WORKERS = _PROFILE["subagent_max_workers"]
+SUBAGENT_TIMEOUT_SEC = _PROFILE["subagent_timeout_sec"]
+SUBAGENT_REASONING_EFFORT = _PROFILE["subagent_reasoning_effort"]
+SUBAGENT_NO_THINK = _PROFILE["subagent_no_think"]
+AUDITOR_MAX_TURNS = _PROFILE["auditor_max_turns"]
+AUDITOR_TIMEOUT_SEC = _PROFILE["auditor_timeout_sec"]
+AUDITOR_MAX_TOKENS = _PROFILE["auditor_max_tokens"]
+AUDITOR_NO_THINK = _PROFILE["auditor_no_think"]
+AUDITOR_MAX_ROUNDS = _PROFILE["auditor_max_rounds"]
+AUDITOR_INCLUDE_REPRO = _PROFILE["auditor_include_repro"]
+RETRY_WAITS = (5, 15, 30, 60, 120)
+
+CONTEXT_FULL = re.compile(
+    r"context.?(length|window|size|limit)|maximum context|too many"
+    r" tokens|prompt is too long|maximum prompt length"
+    r"|(input|prompt|request|messages?)\b[^.]{0,40}(too long|exceed)"
+    r"|exceed[^.]{0,40}(token|context)",
+    re.I,
+)
+WINDOW_RE = re.compile(
+    r"maximum context length (?:is |of )?(\d+)"
+    r"|context (?:window|length|size)(?: limit)?(?: is| of)? (\d+)"
+    r"|tokens? > (\d+) maximum|maximum number of tokens allowed \((\d+)\)"
+    r"|maximum prompt length is (\d+)",
+    re.I,
+)
+PROMPT_RE = re.compile(
+    r"(\d+) input tokens|(\d+) in the messages|prompt is too long: (\d+)"
+    r"|input token count \((\d+)\)|request contains (\d+) tokens",
+    re.I,
+)
+MIN_OUTPUT = 1024
+UNREAD_KEEP = 600
+CONTEXT_MARGIN = 1024
+UNSUPPORTED = re.compile(
+    r"unsupported|unrecogni[sz]ed|unknown|not supported|does not support|not"
+    r" (allowed|permitted)"
+    r"|extra (inputs|fields)|unexpected",
+    re.I,
+)
+CALL_FIELDS = {"index", "id", "type", "function"}
+FUNCTION_FIELDS = {"name", "arguments"}
+DELTA_FIELDS = {
+    "role",
+    "content",
+    "tool_calls",
+    "function_call",
+    "refusal",
+    "audio",
+    "annotations",
+    "reasoning_content",
+    "reasoning",
+}
+BAD_REQUEST = frozenset({
+    "invalid_request_error",
+    "context_length_exceeded",
+    "invalid_value",
+    "invalid_prompt",
+})

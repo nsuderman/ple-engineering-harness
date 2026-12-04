@@ -1,0 +1,1419 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Slim TaskBridge entrypoint and Lead Architect orchestration loop (v11.4.1)."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import collections
+import hashlib
+import json
+import os
+import posixpath
+import re
+import shlex
+import sys
+from typing import Any
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+  sys.path.insert(0, _HERE)
+
+import openai
+import taskbridge
+
+from harness import auditor
+from harness.agents import (
+    MCP_CATALOG,
+    MCP_DIRECT,
+    SUMMARY_PROMPT,
+    SYSTEM,
+    format_env_packages,
+)
+from harness.config import (
+    AUDITOR_MAX_ROUNDS,
+    CONTEXT_FULL,
+    DIRECT_MCP_CHARS,
+    EFFORT,
+    FINISH_MARGIN_SEC,
+    HARNESS_EFFORT,
+    KEEP_FULL_TOOL_RESULTS,
+    KEEP_RECENT_RESULTS,
+    MAX_TOOLS,
+    MAX_TURNS,
+    MIN_OUTPUT,
+    MODEL,
+    PARALLEL_AUDIT_WORKERS,
+    STALL_GATE_TURNS,
+    STALL_STOP_TURNS,
+    STALL_WARN_TURNS,
+    TOOL_RESULT_CHARS,
+    TRIM_TOOL_RESULT_CHARS,
+    UNREAD_KEEP,
+    resolve_effort_profile,
+)
+from harness.guardrails import Guardrails, is_scratch_extract_file
+from harness.llm import (
+    CutOff,
+    LLMRuntime,
+    OutOfTime,
+    Reply,
+    StreamCut,
+    is_repeating,
+    is_repeating_code,
+    parse_arguments,
+    unique_name,
+    visible,
+)
+from harness.skills import load_skill
+from harness.subagents import SubagentRunner
+from harness.telemetry import Telemetry
+from harness.tools import (
+    MCP_TOOLS,
+    SUBAGENT_TOOLS,
+    TOOLS,
+    MCPServer,
+    clip,
+    inspect_python_write,
+    spill_or_clip,
+)
+from harness.vault import VaultManager
+from harness.workflow import WorkflowEngine
+
+# Backward-compatible aliases
+_is_scratch_extract_file = is_scratch_extract_file
+_inspect_python_write = inspect_python_write
+
+
+class Agent:
+  """Coordinates the Lead Architect loop, tools, vault, sub-agents, and audits."""
+
+  def __init__(self, session: taskbridge.Session):
+    self.session = session
+    self.tools = list(TOOLS)
+    self.mcp: dict[str, tuple[MCPServer, dict[str, Any]]] = {}
+    self.messages: list[dict[str, Any]] = []
+    self.llm = LLMRuntime()
+    self.telemetry = Telemetry(session)
+    self.vault = VaultManager(session, self.telemetry)
+    self.subagents = SubagentRunner()
+    self.guardrails = Guardrails()
+    self.workflow = WorkflowEngine()
+    self.finish_margin: float = FINISH_MARGIN_SEC
+    self.wrote_files: set[str] = set()
+    self.verified_since_last_write: bool = False
+    self.turn_count: int = 0
+    self.verification_passes: int = 0
+    self.loop_breaks: int = 0
+    self.qa_reviewed: bool = False
+    self.task_md_brief: str = ""
+    self.workers_called_since_action: bool = False
+    self.scripts_audited: bool = False
+    self.last_bash_output: str = ""
+    self.last_compact_fail_turn: int = -999
+    self.turns_since_write: int = 0
+    self.last_disk_fp: str = ""
+    self.recent_actions: collections.deque[tuple[str, str]] = (
+        collections.deque(maxlen=16)
+    )
+    self.gate_read_only: bool = False
+    self._wrote_this_turn: bool = False
+    self.blocked_count: int = 0
+    self.current_phase: str = "init"
+    self.project_dir: str = session.workdir
+    self.scratch_scripts_written: int = 0
+    self.installed_packages: list[str] = []
+    self.missing_packages: list[str] = []
+    self._spill_seq: int = 0
+    self._deliverables_present: bool = False
+    self._deliverables_dirty: bool = False
+    self._last_deliv_action_ok: bool = False
+    self._last_inspected_deliv_fp: str = ""
+    self._last_audited_deliv_fp: str = ""
+    self._scripts_newer_than_deliv: bool = False
+    self._last_written_hashes: dict[str, tuple[str, bool]] = {}
+    self._last_subagent_files: int = 0
+    self._parallel_progress_credits: int = 0
+    self.auditor_ran: bool = False
+    self.audit_rounds: int = 0
+    self.last_audit_verdict: str = ""
+
+  @property
+  def prompt_tokens(self) -> int:
+    return self.llm.prompt_tokens
+
+  @prompt_tokens.setter
+  def prompt_tokens(self, val: int) -> None:
+    self.llm.prompt_tokens = int(val)
+
+  async def detect_project_dir(self) -> str:
+    """Returns the single nested project subfolder if workdir has 0 top-level files."""
+    code = (
+        "import os\n"
+        f"root = {self.session.workdir!r}\n"
+        "skip = {'output', 'submission', '.git', '__pycache__', 'node_modules', '.venv', 'venv'}\n"
+        "files, dirs = [], []\n"
+        "for name in sorted(os.listdir(root)):\n"
+        "  if name.startswith('.') or name in skip:\n"
+        "    continue\n"
+        "  p = os.path.join(root, name)\n"
+        "  if os.path.isfile(p):\n"
+        "    files.append(name)\n"
+        "  elif os.path.isdir(p):\n"
+        "    dirs.append(name)\n"
+        "if not files and len(dirs) == 1:\n"
+        "  print('PROJ_DIR:' + os.path.join(root, dirs[0]))\n"
+        "else:\n"
+        "  print('PROJ_DIR:' + root)\n"
+    )
+    b64 = base64.b64encode(code.encode("utf-8")).decode("ascii")
+    cmd = f"python3 -c \"import base64; exec(base64.b64decode({b64!r}).decode())\""
+    try:
+      res = await self.session.exec(cmd, 5)
+    except taskbridge.TaskError:
+      return self.session.workdir
+    if res.get("exit_code") != 0:
+      return self.session.workdir
+    for line in reversed((res.get("output") or "").splitlines()):
+      if line.startswith("PROJ_DIR:"):
+        found = line[len("PROJ_DIR:") :].strip()
+        return found or self.session.workdir
+    return self.session.workdir
+
+  def expected_deliverables(self) -> list[str]:
+    """Extracts expected deliverable file paths referenced in the task prompt."""
+    return self.guardrails.expected_deliverables(self.session.instruction or "")
+
+  async def missing_deliverables(self) -> list[str]:
+    """Returns expected deliverable paths that are missing or zero-byte."""
+    return await self.guardrails.missing_deliverables(
+        self.session, self.session.instruction or ""
+    )
+
+  async def run(self) -> str:
+    """Runs the Lead Architect tool-calling loop until completion."""
+    mcp = await self.connect_mcp()
+    left = self.session.time_left()
+    self.finish_margin = (
+        FINISH_MARGIN_SEC
+        if left is None
+        else min(FINISH_MARGIN_SEC, max(left, 0) / 4)
+    )
+    self.project_dir = await self.detect_project_dir()
+    audit_brief = ""
+    if PARALLEL_AUDIT_WORKERS > 0 and (left is None or left > 900):
+      (
+          audit_brief,
+          self.installed_packages,
+          self.missing_packages,
+          self.task_md_brief,
+      ) = await self.vault.parallel_audit(
+          self.llm,
+          self.finish_margin,
+          self.expected_deliverables(),
+          self.remedy,
+      )
+    initial_user = self.session.instruction
+    if audit_brief:
+      initial_user = f"{initial_user}\n\n{audit_brief}"
+    step1_banner = await self.workflow.init_state(
+        self.session,
+        self.project_dir,
+        self.task_md_brief,
+        self.expected_deliverables(),
+        instruction_text=self.session.instruction or "",
+    )
+    if step1_banner:
+      initial_user = f"{initial_user}\n\n{step1_banner}"
+
+    env_pkg_text = format_env_packages(
+        self.installed_packages, self.missing_packages
+    )
+    env_pkg_short = (
+        ", ".join(self.installed_packages)
+        if self.installed_packages
+        else "installed packages"
+    )
+    self.messages = [
+        {
+            "role": "system",
+            "content": SYSTEM.format(
+                workdir=self.project_dir,
+                mcp=mcp,
+                minutes=int(left / 60) if left else "unlimited",
+                env_packages=env_pkg_text,
+                env_packages_short=env_pkg_short,
+            ),
+        },
+        {"role": "user", "content": initial_user},
+    ]
+    nudges, head, force_no_think_next = 0, "", False
+    self.last_disk_fp = await self.guardrails.workspace_fingerprint(
+        self.session, self.project_dir, self.last_disk_fp
+    )
+    await self.telemetry.emit(
+        "run_start",
+        effort=HARNESS_EFFORT,
+        reasoning=EFFORT,
+        max_turns=MAX_TURNS,
+        stall_warn=STALL_WARN_TURNS,
+        stall_gate=STALL_GATE_TURNS,
+        stall_stop=STALL_STOP_TURNS,
+        model=MODEL,
+        expected=self.expected_deliverables(),
+    )
+
+    while True:
+      self.turn_count += 1
+      self._wrote_this_turn = False
+      if self.turn_count > MAX_TURNS:
+        await self.session.log(f"stop: reached MAX_TURNS ({MAX_TURNS})")
+        await self.telemetry.emit(
+            "stop",
+            reason="max_turns",
+            turn=min(self.turn_count, MAX_TURNS),
+            phase=self.current_phase,
+            wrote_count=len(self.wrote_files),
+            turns_since_write=self.turns_since_write,
+        )
+        return await self.finish(f"Reached the {MAX_TURNS}-turn budget.")
+      left = self.session.time_left()
+      if left is not None and left < self.finish_margin:
+        await self.telemetry.emit(
+            "stop",
+            reason="time_limit",
+            turn=self.turn_count,
+            phase=self.current_phase,
+            wrote_count=len(self.wrote_files),
+            turns_since_write=self.turns_since_write,
+        )
+        return await self.finish("Time is almost up.")
+      use_no_think_turn = force_no_think_next
+      force_no_think_next = False
+      if use_no_think_turn:
+        await self.session.log(
+            f"turn {self.turn_count}: retrying with enable_thinking=False"
+            " after length truncation"
+        )
+      try:
+        reply = await self.llm.complete(
+            self.session,
+            self.messages,
+            self.tools,
+            tool_choice="auto",
+            reserve=self.finish_margin,
+            head=head,
+            remedy_fn=self.remedy,
+            estimate_fn=self.estimate_prompt_tokens,
+            audit_caller="architect",
+            audit_turn=self.turn_count,
+            no_think=use_no_think_turn,
+        )
+      except OutOfTime:
+        await self.telemetry.emit(
+            "stop",
+            reason="out_of_time",
+            turn=self.turn_count,
+            phase=self.current_phase,
+            wrote_count=len(self.wrote_files),
+            turns_since_write=self.turns_since_write,
+        )
+        return await self.finish(
+            "Time is almost up, and the model is not answering."
+        )
+      except CutOff:
+        await self.telemetry.emit(
+            "stop",
+            reason="cut_off",
+            turn=self.turn_count,
+            phase=self.current_phase,
+            wrote_count=len(self.wrote_files),
+            turns_since_write=self.turns_since_write,
+        )
+        return await self.finish("Time is almost up.")
+
+      if reply.finish == "repetition_loop":
+        self.loop_breaks += 1
+        await self.session.log(
+            f"loop: cut off repetitive reply ({len(reply.text)} text /"
+            f" {len(reply.reasoning)} reasoning chars, break #{self.loop_breaks})"
+        )
+        if self.loop_breaks >= 5:
+          return self.session.final_message
+        if (
+            self.loop_breaks >= 2
+            and len(self.messages) > 12
+            and self.prompt_tokens > int(self.llm.compact_at() * 0.65)
+        ):
+          await self.compact(force=True)
+        if self.messages and self.messages[-1]["role"] == "user":
+          self.messages.append({
+              "role": "assistant",
+              "content": "Stopping repetition and switching to a direct tool call.",
+          })
+        self.messages.append({
+            "role": "user",
+            "content": (
+                "Your previous reply entered a repetition loop (in text or tool"
+                " arguments) and was cut off without executing. Do not write a"
+                " huge monolithic script in one turn — split work into smaller"
+                " modular files or delegate independent parts with"
+                " `parallel_workers`, and make ONE clean tool call now."
+            ),
+        })
+        continue
+
+      arguments = [parse_arguments(call) for call in reply.calls.values()]
+      msg = reply.message()
+      if msg.get("content") or msg.get("tool_calls"):
+        self.messages.append(msg)
+      text = visible(head + reply.text)
+      if text:
+        self.session.final_message = text
+
+      if not reply.calls:
+        if (
+            not visible(reply.text)
+            and reply.finish in ("length", "reasoning_cap")
+            and nudges < 3
+        ):
+          nudges += 1
+          force_no_think_next = True
+          await self.session.log(
+              f"turn {self.turn_count}: hit {reply.finish}"
+              f" ({self.llm.max_output} max_output / {len(reply.reasoning)}"
+              " reasoning chars); flipping next turn to enable_thinking=False"
+          )
+          if self.messages and self.messages[-1]["role"] == "user":
+            self.messages.append({
+                "role": "assistant",
+                "content": (
+                    "Switching to a direct tool call with thinking disabled."
+                ),
+            })
+          self.messages.append({
+              "role": "user",
+              "content": (
+                  f"Your reply hit the {self.llm.max_output}-token limit inside"
+                  " internal reasoning without calling any tool. Thinking is"
+                  " disabled for this retry turn — immediately emit ONE"
+                  " concrete tool call (`write_file`, `edit_file`, `bash`, or"
+                  " `parallel_workers`) now (split large scripts into modular"
+                  " files if needed)."
+              ),
+          })
+          continue
+        if visible(reply.text) and reply.finish == "length":
+          nudges, head = 0, head + reply.text
+          self.messages.append({
+              "role": "user",
+              "content": (
+                  f"Your reply was cut off at the {self.llm.max_output}-token"
+                  " output limit. Continue where it stopped, and put long"
+                  " content in files with write_file rather than in a reply."
+              ),
+          })
+          continue
+        if visible(reply.text) or nudges >= 2:
+          accepted, feedback = await auditor.run_pre_finish_review(
+              self, text, left
+          )
+          if not accepted and feedback:
+            nudges = 0
+            self.messages.append({"role": "user", "content": feedback})
+            continue
+          await self.telemetry.emit(
+              "stop",
+              reason="complete",
+              turn=self.turn_count,
+              phase="done",
+              wrote_count=len(self.wrote_files),
+              turns_since_write=self.turns_since_write,
+          )
+          return text or self.session.final_message
+        nudges += 1
+        self.messages.append({
+            "role": "user",
+            "content": (
+                "Continue the task using tools (`bash`, `read_file`,"
+                " `write_file`); when it is done and verified on disk, answer"
+                " with your summary of the deliverables."
+            ),
+        })
+        continue
+
+      nudges, head, force_no_think_next = 0, "", False
+      self.loop_breaks = 0
+      self._last_deliv_action_ok = False
+      missing_now = await self.missing_deliverables()
+      for call, args in zip(reply.calls.values(), arguments):
+        result = (
+            await self.run_tool(call["name"], args, missing_now=missing_now)
+            if isinstance(args, dict)
+            else args
+        )
+        if reply.finish == "length" and isinstance(args, str):
+          force_no_think_next = True
+          result += (
+              f" Your reply hit the {self.llm.max_output}-token output limit;"
+              " thinking will be disabled on the next turn so you can emit"
+              " the tool call cleanly (or write large files in parts)."
+          )
+        self.messages.append(
+            {"role": "tool", "tool_call_id": call["id"], "content": result}
+        )
+
+      if self._wrote_this_turn:
+        self.turns_since_write = 0
+        self.gate_read_only = False
+      else:
+        self.turns_since_write += 1
+        if self.turns_since_write >= STALL_WARN_TURNS:
+          fp = await self.guardrails.workspace_fingerprint(
+              self.session, self.project_dir, self.last_disk_fp
+          )
+          if fp and fp != self.last_disk_fp:
+            self.last_disk_fp = fp
+            self.turns_since_write = 0
+            self.gate_read_only = False
+            self.recent_actions.clear()
+
+      left = self.session.time_left()
+      budget = f"Turn {self.turn_count}/{MAX_TURNS}"
+      if left is not None:
+        budget += f" | {int(left // 60)} min left"
+      self.messages[-1]["content"] += f"\n[{budget}]"
+      missing_now = await self.missing_deliverables()
+      expected = self.expected_deliverables()
+      if expected and not missing_now:
+        deliv_fp = await auditor.deliverables_fingerprint(self.session, expected)
+        deliv_changed = bool(deliv_fp) and (
+            deliv_fp != self._last_inspected_deliv_fp
+        )
+        should_inspect = (not self._deliverables_present) or deliv_changed
+        self._deliverables_present = True
+        if deliv_changed:
+          self._deliverables_dirty = True
+          self.last_audit_verdict = ""
+        if should_inspect:
+          self._last_inspected_deliv_fp = deliv_fp
+          self._scripts_newer_than_deliv = False
+          defects, deliv_summary = await auditor.inspect_deliverables(
+              self.session, expected, self.missing_deliverables
+          )
+          if defects:
+            await self.telemetry.emit(
+                "verify",
+                turn=self.turn_count,
+                defects=len(defects),
+                qa_flagged=False,
+                script_flagged=False,
+            )
+            self.messages[-1]["content"] += (
+                "\n[PROGRAMMATIC DELIVERABLE CHECK — DEFECTS FOUND:\n"
+                + "\n".join(f"- {d}" for d in defects[:12])
+                + "\nFix these defects in your scripts, verify every schema"
+                " detail verbatim against `/tmp/_ple_vault/TASK_SPEC.md`,"
+                " EXECUTE them via bash to rebuild the deliverable(s), and"
+                " confirm the new output passes.]"
+            )
+          else:
+            if deliv_summary:
+              self.messages[-1]["content"] += (
+                  "\n[PROGRAMMATIC DELIVERABLE CHECK — Structural check passed:\n"
+                  + deliv_summary[:1500]
+                  + "\nVerify all exact schemas, units, and constraints against"
+                  " `/tmp/_ple_vault/TASK_SPEC.md`.]"
+              )
+            if (
+                self.audit_rounds == 0
+                and (MAX_TURNS - self.turn_count) >= 4
+                and (left is None or left > max(self.finish_margin + 240, 600))
+                and bool(self.task_md_brief)
+            ):
+              audit_res = await auditor.run_independent_audit(
+                  self, trigger="auto_post_build"
+              )
+              if deliv_fp:
+                self._last_audited_deliv_fp = deliv_fp
+              self.messages[-1]["content"] += "\n" + audit_res["formatted_feedback"]
+      if (
+          self.turn_count == max(1, MAX_TURNS - 4)
+          and expected
+          and not missing_now
+          and (not self.auditor_ran or self._deliverables_dirty)
+      ):
+        self.messages[-1]["content"] += (
+            f"\n[PRE-FINISH AUDIT REMINDER — Turn {self.turn_count}/{MAX_TURNS}:"
+            " Fix any remaining defects now (and execute updated scripts via"
+            " bash), or reply without calling tools on the next turn so the"
+            " independent audit gate runs before MAX_TURNS.]"
+        )
+      workflow_note = await self.workflow.sync_after_turn(
+          self.session,
+          self.project_dir,
+          turn_count=self.turn_count,
+          max_turns=MAX_TURNS,
+          tools_used=[c["name"] for c in reply.calls.values()],
+          wrote_this_turn=self._wrote_this_turn,
+          missing_deliverables=missing_now,
+          expected_deliverables=expected,
+          auditor_passed=(
+              self.last_audit_verdict in ("PASS", "WARN")
+              and not self._deliverables_dirty
+          ),
+          telemetry=self.telemetry,
+      )
+      if workflow_note:
+        self.messages[-1]["content"] += f"\n{workflow_note}"
+      self.current_phase = self.guardrails.infer_phase(
+          self.turn_count,
+          self.wrote_files,
+          missing_now,
+          expected,
+          self.qa_reviewed,
+          self.scripts_audited,
+          self.verification_passes,
+      )
+
+      if self.turns_since_write >= STALL_STOP_TURNS:
+        await self.session.log(
+            f"stop: stalled {self.turns_since_write} turns with no disk"
+            " progress"
+        )
+        await self.telemetry.emit(
+            "turn_end",
+            turn=self.turn_count,
+            phase=self.current_phase,
+            workflow_step=(
+                self.workflow.current_step if self.workflow.enabled else "direct"
+            ),
+            tools=[c["name"] for c in reply.calls.values()],
+            wrote_this_turn=self._wrote_this_turn,
+            wrote_count=len(self.wrote_files),
+            turns_since_write=self.turns_since_write,
+            gate_read_only=self.gate_read_only,
+            prompt_tokens=self.prompt_tokens,
+            missing_deliverables=missing_now,
+            blocked_count=self.blocked_count,
+        )
+        await self.telemetry.emit(
+            "stop",
+            reason="stall_stop",
+            turn=self.turn_count,
+            phase=self.current_phase,
+            wrote_count=len(self.wrote_files),
+            turns_since_write=self.turns_since_write,
+        )
+        return await self.finish(
+            f"Stopped after {self.turns_since_write} consecutive turns with no"
+            " file progress on disk."
+        )
+
+      notices, gate_update = self.guardrails.pacing_notices(
+          self.turn_count,
+          MAX_TURNS,
+          self.wrote_files,
+          missing_now,
+          self.expected_deliverables(),
+          self.turns_since_write,
+      )
+      if gate_update is not None:
+        if gate_update and not self.gate_read_only:
+          await self.session.log(
+              f"gate: activated read-only lock (turns_since_write={self.turns_since_write},"
+              f" turn={self.turn_count})"
+          )
+        self.gate_read_only = gate_update
+      for notice in notices:
+        self.messages[-1]["content"] += f"\n{notice}"
+
+      await self.telemetry.emit(
+          "turn_end",
+          turn=self.turn_count,
+          phase=self.current_phase,
+          workflow_step=(
+              self.workflow.current_step if self.workflow.enabled else "direct"
+          ),
+          tools=[c["name"] for c in reply.calls.values()],
+          wrote_this_turn=self._wrote_this_turn,
+          wrote_count=len(self.wrote_files),
+          turns_since_write=self.turns_since_write,
+          gate_read_only=self.gate_read_only,
+          prompt_tokens=self.prompt_tokens,
+          missing_deliverables=missing_now,
+          blocked_count=self.blocked_count,
+      )
+      if (
+          (self.turn_count >= 20 and self.turn_count % 20 == 0)
+          or self.prompt_tokens > int(self.llm.compact_at() * 0.85)
+      ):
+        trimmed = self.trim_old_tool_outputs()
+        if trimmed:
+          self.prompt_tokens = min(
+              self.prompt_tokens, self.estimate_prompt_tokens()
+          )
+      if self.prompt_tokens > self.llm.compact_at():
+        await self.compact()
+
+  async def finish(self, why: str) -> str:
+    """Prompts the model for a final summary without tools when budget ends."""
+    summary = ""
+    try:
+      _, summary = await auditor.inspect_deliverables(
+          self.session, self.expected_deliverables(), self.missing_deliverables
+      )
+    except Exception:
+      summary = ""
+    on_disk = f"\n\nCurrent files on disk:\n{summary[:2500]}" if summary else ""
+    self.messages.append({
+        "role": "user",
+        "content": (
+            f"{why} Stop working now. Do NOT call any tools; reply in plain"
+            " text only with your final summary: what you delivered, exact"
+            f" paths, and key results.{on_disk}"
+        ),
+    })
+    left = self.session.time_left()
+    reserve = (
+        0 if left is None else left - max(5, taskbridge.time_share(left, 30))
+    )
+    try:
+      reply = await self.llm.complete(
+          self.session,
+          self.messages,
+          self.tools,
+          tool_choice="auto",
+          reserve=reserve,
+          head="",
+          remedy_fn=self.remedy,
+          estimate_fn=self.estimate_prompt_tokens,
+          audit_caller="architect_finish",
+          audit_turn=self.turn_count,
+          no_think=True,
+      )
+      text = visible(reply.text) or visible(reply.reasoning)[:2500]
+    except (CutOff, openai.OpenAIError, OutOfTime):
+      text = ""
+    return text or self.session.final_message
+
+  async def connect_mcp(self) -> str:
+    """Connects to the task's MCP servers and registers their tools."""
+    for spec in self.session.mcp_servers:
+      server = MCPServer(self.session, spec)
+      try:
+        await server.start()
+      except (taskbridge.TaskError, RuntimeError, ValueError) as exc:
+        await self.session.log(f"MCP server {server.name} unavailable: {exc}")
+        continue
+      for t in server.tools:
+        name = re.sub(r"[^A-Za-z0-9_-]", "_", f"{server.name}__{t['name']}")
+        self.mcp[unique_name(name, self.mcp)] = (server, t)
+      await self.session.log(
+          f"MCP server {server.name}: {len(server.tools)} tools"
+      )
+    if not self.mcp:
+      return ""
+    functions = [
+        {
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": (t.get("description") or t["name"])[:1024],
+                "parameters": (
+                    {
+                        k: v
+                        for k, v in (t.get("inputSchema") or {}).items()
+                        if k != "$schema"
+                    }
+                    or {"type": "object", "properties": {}}
+                ),
+            },
+        }
+        for name, (_, t) in self.mcp.items()
+    ]
+    if (
+        len(json.dumps(functions)) <= DIRECT_MCP_CHARS
+        and len(self.tools) + len(functions) <= MAX_TOOLS
+    ):
+      self.tools += functions
+      return MCP_DIRECT
+    self.tools += MCP_TOOLS
+    servers: dict[str, list[str]] = {}
+    for name, (server, _) in self.mcp.items():
+      servers.setdefault(server.name, []).append(name)
+    return MCP_CATALOG.format(
+        catalog="\n".join(
+            f"{s}: {', '.join(names)}" for s, names in servers.items()
+        )
+    )
+
+  def find_mcp(self, query: str) -> str:
+    """Finds MCP tools matching `query` and formats their schemas."""
+    words = [w for w in re.split(r"[^a-z0-9]+", query.lower()) if w]
+
+    def score(item: tuple[str, tuple[MCPServer, dict[str, Any]]]) -> int:
+      name, (_, t) = item
+      text = f"{name} {t.get('description') or ''}".lower()
+      return (
+          (query == name) * 100
+          + sum(w in name.lower() for w in words) * 3
+          + sum(w in text for w in words)
+      )
+
+    best = [
+        item
+        for item in sorted(self.mcp.items(), key=score, reverse=True)[:8]
+        if score(item) > 0
+    ]
+    if not best:
+      return (
+          f"no tool matches {query!r}; the names are listed in the system"
+          " prompt"
+      )
+    found = [
+        f"{name}: {(t.get('description') or '')[:400]}\nparameters:"
+        f" {json.dumps(t.get('inputSchema') or {})}"
+        for name, (_, t) in best
+    ]
+    while len(found) > 1 and len("\n\n".join(found)) > TOOL_RESULT_CHARS:
+      found.pop()
+    return "\n\n".join(found)
+
+  async def remedy(self, error: str) -> bool:
+    """Adjusts request parameters or compacts history after a 400 error."""
+    if CONTEXT_FULL.search(error):
+      sent, measured = self.llm.max_output, self.llm.learn_context(error)
+      if (
+          measured
+          and (self.llm.room() or 0) >= MIN_OUTPUT
+          and self.llm.output_limit() < sent
+      ):
+        return True
+      return bool(
+          await self.compact(force=True)
+          or (not measured and self.llm.output_limit() < sent)
+          or self.cut_unread()
+      )
+    return (
+        self.llm.use_responses(error)
+        or self.llm.use_max_tokens(error)
+        or self.llm.drop_effort(error)
+        or self.llm.drop_temperature(error)
+        or self.llm.drop_frequency_penalty(error)
+        or self.llm.drop_chat_template_kwargs(error)
+        or self.llm.shrink_output(error)
+    )
+
+  def estimate_prompt_tokens(self) -> int:
+    """Estimates prompt token count at four JSON characters per token."""
+    return (
+        sum(
+            len(json.dumps({k: v for k, v in m.items() if k != "output_items"}))
+            for m in self.messages
+        )
+        // 4
+    )
+
+  async def run_tool(
+      self, name: str, args: dict[str, Any], missing_now: list[str] | None = None
+  ) -> str:
+    """Dispatches a tool call by `name`, runs hooks, and spills oversized output."""
+    await self.session.log(f"{name} {json.dumps(args)[:400]}")
+    try:
+      if name == "mcp_call":
+        name, args = str(args.get("tool", "")), args.get("arguments") or {}
+        args = json.loads(args) if isinstance(args, str) else args
+        if name not in self.mcp:
+          return f"error: no tool named {name!r}; use mcp_find"
+      if name in self.mcp:
+        server, t = self.mcp[name]
+        self._spill_seq += 1
+        return await spill_or_clip(
+            self.session,
+            await server.call(t["name"], args),
+            TOOL_RESULT_CHARS,
+            self.turn_count,
+            name,
+            self._spill_seq,
+        )
+      if name == "mcp_find":
+        return self.find_mcp(str(args.get("query", "")))
+
+      if missing_now is None:
+        missing_now = await self.missing_deliverables()
+
+      allowed, block_msg, block_reason = self.guardrails.pre_tool_check(
+          name,
+          args,
+          gate_read_only=self.gate_read_only,
+          turn_count=self.turn_count,
+          max_turns=MAX_TURNS,
+          missing_now=missing_now,
+          wrote_files=self.wrote_files,
+          recent_actions=self.recent_actions,
+          path_resolver=self.path,
+          last_written_hashes=self._last_written_hashes,
+          scratch_scripts_written=self.scratch_scripts_written,
+      )
+      if not allowed and block_msg:
+        self.blocked_count += 1
+        await self.telemetry.emit(
+            "gate_or_block",
+            turn=self.turn_count,
+            tool=name,
+            reason=block_reason or "blocked",
+        )
+        await self.session.log(f"guard: blocked {name} ({block_reason})")
+        return block_msg
+
+      wf_ok, wf_msg, wf_reason = self.workflow.pre_tool_gate(
+          name,
+          args,
+          path_resolver=self.path,
+          max_turns=MAX_TURNS,
+      )
+      if not wf_ok and wf_msg:
+        self.blocked_count += 1
+        await self.telemetry.emit(
+            "gate_or_block",
+            turn=self.turn_count,
+            tool=name,
+            reason=wf_reason or "workflow_gate",
+        )
+        await self.session.log(f"guard: blocked {name} ({wf_reason})")
+        return wf_msg
+
+      handler = {
+          "bash": self.bash,
+          "read_file": self.read_file,
+          "write_file": self.write_file,
+          "edit_file": self.edit_file,
+          "parallel_workers": self.parallel_workers,
+          "vault_search": self.vault.vault_search,
+          "vault_tag": self.vault.vault_tag,
+          "load_skill": self.load_skill,
+          "run_auditor": self.run_auditor,
+      }.get(name)
+      if not handler:
+        return f"error: there is no tool named {name}"
+
+      limit = (
+          45_000
+          if name == "parallel_workers"
+          else (30_000 if name == "run_auditor" else TOOL_RESULT_CHARS)
+      )
+      self._last_subagent_files = 0
+      raw_out = await handler(**args)
+      self._spill_seq += 1
+      out = await spill_or_clip(
+          self.session,
+          raw_out,
+          limit,
+          self.turn_count,
+          name,
+          self._spill_seq,
+      )
+      if (
+          name == "parallel_workers"
+          and not out.startswith("error:")
+          and self._last_subagent_files > 0
+          and self._parallel_progress_credits < 4
+          and (
+              not self.workflow.enabled
+              or self.workflow.parallel_batches_in_step == 0
+          )
+      ):
+        self._parallel_progress_credits += 1
+        self._wrote_this_turn = True
+        self.turns_since_write = 0
+        self.gate_read_only = False
+        self.recent_actions.clear()
+      if name == "bash":
+        self.last_bash_output = out[:3000]
+      if (
+          name in ("write_file", "edit_file")
+          and isinstance(args, dict)
+          and "path" in args
+      ):
+        if not out.startswith((
+            "error:",
+            "old_text was not found",
+            "old_text appears",
+        )):
+          written_path = self.path(str(args["path"]))
+          self.wrote_files.add(written_path)
+          self.workers_called_since_action = False
+          self.verified_since_last_write = False
+          if is_scratch_extract_file(written_path):
+            self.scratch_scripts_written += 1
+            half_turns = max(1, int(MAX_TURNS * 0.50))
+            if (
+                self.scratch_scripts_written <= 2
+                and self.turn_count < half_turns
+            ):
+              self._wrote_this_turn = True
+              self.turns_since_write = 0
+              self.gate_read_only = False
+              self.recent_actions.clear()
+            else:
+              out += (
+                  f"\n[PACE WARNING: {self.scratch_scripts_written} throwaway"
+                  " extract/inspect scripts written without advancing to"
+                  " solver/deliverables. Stop writing single-file extract_*.py"
+                  " scripts — use /tmp/_ple_vault/docs/, vault_search, quick"
+                  " python3 -c one-liners, or tool-using parallel_workers, and"
+                  " write solver.py + deliverables now.]"
+              )
+          else:
+            self._wrote_this_turn = True
+            self.turns_since_write = 0
+            self.gate_read_only = False
+            self.recent_actions.clear()
+            if (
+                not written_path.startswith("/tmp/")
+                or written_path.startswith(self.project_dir.rstrip("/") + "/")
+            ):
+              expected_set = set(self.expected_deliverables())
+              if written_path in expected_set:
+                self._deliverables_dirty = True
+                self.last_audit_verdict = ""
+                self._last_deliv_action_ok = True
+              else:
+                self._deliverables_dirty = True
+                self.last_audit_verdict = ""
+                self._scripts_newer_than_deliv = True
+                if name == "write_file" and not bool(args.get("append", False)):
+                  digest = hashlib.sha1(
+                      str(args.get("content") or "").encode("utf-8", "replace")
+                  ).hexdigest()
+                  self._last_written_hashes[written_path] = (digest, False)
+                if self._deliverables_present and written_path.endswith(".py"):
+                  out += (
+                      "\n[REMINDER: Script updated on disk, but deliverable(s)"
+                      " have NOT been rebuilt yet — execute your script(s)"
+                      " via bash now to regenerate deliverables before"
+                      " checking or finishing.]"
+                  )
+      elif name == "bash" and out.startswith("exit code 0\n"):
+        self.verified_since_last_write = True
+        cmd_str = str((args or {}).get("command") or "")
+        if re.search(
+            r"(?:python\d*\s+\S+\.py|\bzip\b|/output/|/submission/|build_|solver\.py|>|\bcp\b|\bmv\b)",
+            cmd_str,
+        ):
+          self.workers_called_since_action = False
+          self._last_written_hashes = {
+              k: (h, True) for k, (h, _) in self._last_written_hashes.items()
+          }
+          self._deliverables_dirty = True
+          self.last_audit_verdict = ""
+          self._scripts_newer_than_deliv = False
+          self._last_deliv_action_ok = True
+      return out
+    except taskbridge.TaskError as exc:
+      return f"error: {exc}"
+    except (
+        AttributeError,
+        KeyError,
+        TypeError,
+        ValueError,
+        RuntimeError,
+    ) as exc:
+      return f"error: {type(exc).__name__}: {exc}"
+
+  async def parallel_workers(self, tasks: Any) -> str:
+    """Delegates concurrent specialist work to `SubagentRunner`."""
+    return await self.subagents.run_parallel_workers(self, tasks)
+
+  async def load_skill(self, name: str = "") -> str:
+    """Loads an on-demand step or deliverable-format engineering skill."""
+    return load_skill(name)
+
+  async def run_auditor(
+      self, auditors: Any = None, focus: str = ""
+  ) -> str:
+    """Runs independent tool-using auditors against current deliverables."""
+    if self._scripts_newer_than_deliv and self.expected_deliverables():
+      return (
+          "error: Python script(s) were edited after deliverables were last"
+          " generated. Execute your updated solver/deliverable script(s) via"
+          " `bash` first so deliverables on disk are up-to-date before"
+          " running auditors."
+      )
+    if self.audit_rounds >= AUDITOR_MAX_ROUNDS:
+      return (
+          f"Auditor round budget reached ({self.audit_rounds}/{AUDITOR_MAX_ROUNDS})."
+          " Inspect `/tmp/_ple_vault/AUDIT_REPORT.md`, verify your deliverables"
+          " directly via `bash`, and finish."
+      )
+    aud_list = auditors if isinstance(auditors, list) else None
+    res = await auditor.run_independent_audit(
+        self,
+        auditor_names=aud_list,
+        focus=str(focus or ""),
+        trigger="manual",
+    )
+    expected = self.expected_deliverables()
+    if expected:
+      self._last_audited_deliv_fp = await auditor.deliverables_fingerprint(
+          self.session, expected
+      )
+    return res["formatted_feedback"]
+
+  def path(self, path: str) -> str:
+    """Resolves `path` relative to `self.project_dir` if not absolute."""
+    return (
+        path
+        if path.startswith("/")
+        else posixpath.join(self.project_dir, path)
+    )
+
+  async def bash(self, command: str, timeout_sec: int = 120) -> str:
+    """Executes `command` with bash in the task container."""
+    cap = int(self.session.limits.get("exec_timeout_sec") or 600)
+    left = self.session.time_left()
+    if left is not None:
+      cap = min(cap, max(1, int(left - self.finish_margin)))
+    run_cmd = (
+        f"cd {shlex.quote(self.project_dir)}\n{command}"
+        if self.project_dir != self.session.workdir
+        else command
+    )
+    result = await self.session.exec(
+        run_cmd, taskbridge.positive_int(timeout_sec, 120, cap)
+    )
+    note = " (timed out)" if result.get("timed_out") else ""
+    return (
+        "exit code"
+        f" {result['exit_code']}{note}\n{result['output'] or '(no output)'}"
+    )
+
+  async def read_file(self, path: str) -> str:
+    """Reads a UTF-8 text file from `path` in the task container."""
+    data = await self.session.read_file(self.path(path))
+    if b"\0" in data[:8192]:
+      return (
+          f"{path} is a binary file ({len(data)} bytes); inspect it with bash"
+          " (python3, unzip -l, ...)"
+      )
+    return data.decode("utf-8", "replace") or "(empty file)"
+
+  async def write_file(
+      self, path: str, content: str, append: bool = False
+  ) -> str:
+    """Writes or appends `content` to `path` and checks Python files via AST."""
+    size = await self.session.write_file(
+        self.path(path), content, append=bool(append)
+    )
+    return f"{path} now holds {size} bytes" + inspect_python_write(
+        path,
+        content,
+        bool(append),
+        installed_packages=self.installed_packages,
+        missing_packages=self.missing_packages,
+    )
+
+  async def edit_file(
+      self, path: str, old_text: str, new_text: str, replace_all: bool = False
+  ) -> str:
+    """Replaces `old_text` with `new_text` in `path` and checks Python files via AST."""
+    resolved = self.path(path)
+    text = (await self.session.read_file(resolved)).decode("utf-8")
+    count = text.count(old_text) if old_text else 0
+    if count == 0:
+      return f"error: old_text was not found in {path}"
+    if count > 1 and not replace_all:
+      return (
+          f"error: old_text occurs {count} times in {path}; add context to make"
+          " it unique, or set replace_all"
+      )
+    updated = text.replace(old_text, new_text, -1 if replace_all else 1)
+    await self.session.write_file(resolved, updated)
+    return (
+        f"replaced {count if replace_all else 1} occurrence(s) in {path}"
+        + inspect_python_write(
+            path,
+            updated,
+            False,
+            installed_packages=self.installed_packages,
+            missing_packages=self.missing_packages,
+        )
+    )
+
+  def trim_old_tool_outputs(self) -> int:
+    """Compresses tool results older than `KEEP_FULL_TOOL_RESULTS` to stay lean."""
+    has_asst = any(m.get("role") == "assistant" for m in self.messages)
+    unread_ids = {id(m) for m in self.unread()} if has_asst else set()
+    tool_msgs = [m for m in self.messages if m.get("role") == "tool"]
+    if len(tool_msgs) <= KEEP_FULL_TOOL_RESULTS:
+      return 0
+    trimmed = 0
+    for m in tool_msgs[:-KEEP_FULL_TOOL_RESULTS]:
+      if id(m) in unread_ids:
+        continue
+      content = m.get("content") or ""
+      if (
+          len(content) > TRIM_TOOL_RESULT_CHARS
+          and "[... older tool output trimmed" not in content
+      ):
+        m["content"] = (
+            content[:700]
+            + "\n[... older tool output trimmed to keep context lean; re-read"
+            " or re-run if needed ...]\n"
+            + content[-300:]
+        )
+        trimmed += 1
+    return trimmed
+
+  def unread(self) -> list[dict[str, Any]]:
+    """Returns tool result messages appended after the last assistant turn."""
+    last = max(
+        (n for n, m in enumerate(self.messages) if m["role"] == "assistant"),
+        default=0,
+    )
+    return [m for m in self.messages[last:] if m["role"] == "tool"]
+
+  async def compact(self, force: bool = False) -> bool:
+    """Compacts conversation history without modifying unread tool results."""
+    unread = {id(m) for m in self.unread()}
+    results = [
+        (n, m) for n, m in enumerate(self.messages) if m["role"] == "tool"
+    ]
+    cuts, size = [], max(
+        self.estimate_prompt_tokens(), self.prompt_tokens if force else 0
+    )
+    compact_limit = self.llm.compact_at()
+    for n, m in results if force else results[:-KEEP_RECENT_RESULTS]:
+      if force and self.llm.context_window and size <= compact_limit:
+        break
+      if len(m["content"]) > 600 and id(m) not in unread:
+        size -= (len(m["content"]) - 400) // 4
+        m["content"] = (
+            m["content"][:400]
+            + "\n[... removed to save context; run the tool again if needed"
+            " ...]"
+        )
+        cuts.append(n)
+    if cuts:
+      await self.session.log(f"context: cut {len(cuts)} old tool results")
+      self.prompt_tokens = self.estimate_prompt_tokens()
+      if self.prompt_tokens <= int(compact_limit * 0.80):
+        await self.telemetry.emit(
+            "compaction",
+            turn=self.turn_count,
+            force=force,
+            cuts=len(cuts),
+            notes_summarized=False,
+            fallback=False,
+            prompt_tokens=self.prompt_tokens,
+        )
+        return True
+    if not force and self.turn_count - self.last_compact_fail_turn < 8:
+      return bool(cuts)
+    cut = len(self.messages) - 6
+    while cut > 3 and self.messages[cut]["role"] == "tool":
+      cut -= 1
+    if cut < 10:
+      return bool(cuts)
+    notes_msgs = self.messages[:cut] + [
+        {"role": "user", "content": SUMMARY_PROMPT}
+    ]
+    notes = None
+    try:
+      notes = await self.llm.stream_main(
+          self.session,
+          notes_msgs,
+          self.tools,
+          "auto",
+          self.finish_margin,
+          audit_caller="compaction",
+          audit_turn=self.turn_count,
+          no_think=True,
+      )
+      await self.llm.report(self.session, notes)
+      if (
+          notes.finish not in (None, "repetition_loop")
+          and not visible(notes.text)
+          and notes.calls
+      ):
+        notes = await self.llm.stream_main(
+            self.session,
+            notes_msgs,
+            self.tools,
+            "none",
+            self.finish_margin,
+            audit_caller="compaction_retry",
+            audit_turn=self.turn_count,
+            no_think=True,
+        )
+        await self.llm.report(self.session, notes)
+    except (openai.APIError, StreamCut, asyncio.TimeoutError) as exc:
+      await self.session.log(
+          f"context: notes failed ({str(exc)[:200] or 'out of time'})"
+      )
+      notes = None
+    if notes is not None and notes.finish not in (None, "repetition_loop"):
+      text = visible(notes.text) or visible(notes.reasoning)[:4000]
+    else:
+      text = ""
+    if not text:
+      used_fallback = False
+      self.last_compact_fail_turn = self.turn_count
+      if force or self.prompt_tokens > int(compact_limit * 0.95):
+        used_fallback = True
+        dropped_tools = [
+            m.get("content", "").splitlines()[0][:120]
+            for m in self.messages[2:cut]
+            if m.get("role") == "tool" and m.get("content")
+        ][-8:]
+        text = (
+            "[Deterministic compaction fallback — summarizer returned empty"
+            " or failed.]\nRecent completed tool lines:\n- "
+            + ("\n- ".join(dropped_tools) if dropped_tools else "(none)")
+        )
+        await self.session.log(
+            "context: notes empty/failed above threshold; using deterministic"
+            " fallback"
+        )
+      else:
+        if notes is not None and notes.finish in (None, "repetition_loop"):
+          await self.session.log(
+              "context: the notes were cut short, so the turns are kept"
+          )
+        else:
+          await self.session.log(
+              "context: the notes came back empty, so the turns are kept"
+          )
+        return bool(cuts)
+    else:
+      used_fallback = False
+    if notes is not None and notes.finish == "length":
+      text += "\n[the notes were cut off at the output limit]"
+    written = (
+        ", ".join(sorted(self.wrote_files))
+        if self.wrote_files
+        else "(none via write_file/edit_file)"
+    )
+    decisions_snip = ""
+    conflicts_snip = ""
+    audit_snip = ""
+    for lpath, target_attr in (
+        ("/tmp/_ple_vault/DECISIONS.md", "dec"),
+        ("/tmp/_ple_vault/CONFLICTS.md", "conf"),
+        ("/tmp/_ple_vault/AUDIT_REPORT.md", "audit"),
+    ):
+      try:
+        ltxt = (await self.session.read_file(lpath)).decode(
+            "utf-8", "replace"
+        ).strip()
+      except taskbridge.TaskError:
+        ltxt = ""
+      if ltxt:
+        if target_attr == "dec":
+          decisions_snip = ltxt[:3500]
+        elif target_attr == "conf":
+          conflicts_snip = ltxt[:3500]
+        else:
+          audit_snip = ltxt[:3000]
+    ledger_sections = ""
+    if decisions_snip:
+      ledger_sections += f"\n\nPersisted DECISIONS.md:\n{decisions_snip}"
+    if conflicts_snip:
+      ledger_sections += f"\n\nPersisted CONFLICTS.md:\n{conflicts_snip}"
+    if audit_snip:
+      ledger_sections += f"\n\nPersisted AUDIT_REPORT.md:\n{audit_snip}"
+    wf_snip = await self.workflow.compaction_snippet(self.session)
+    if wf_snip:
+      ledger_sections += f"\n\n{wf_snip}"
+    state_block = (
+        "Harness state (preserved across compaction):\n"
+        f"- Project working directory: {self.project_dir}\n"
+        "- Full verbatim task spec: /tmp/_ple_vault/TASK_SPEC.md\n"
+        "- Vault truth summary: /tmp/_ple_vault/vault_truth.md\n"
+        "- Conflicts & Decisions ledgers: /tmp/_ple_vault/CONFLICTS.md,"
+        " /tmp/_ple_vault/DECISIONS.md\n"
+        f"- Files written so far: {written}\n"
+        "- Do NOT restart from scratch; inspect files on disk and continue"
+        " from your latest progress.\n"
+        "- Do NOT re-extract or re-read documents already extracted to disk;"
+        " inspect existing .json/.py files and advance directly to solving and"
+        " writing the deliverable.\n\n"
+        f"Working notes from earlier turns:\n{text}{ledger_sections}"
+    )
+    tail = self.messages[cut:]
+    bridge = (
+        []
+        if not tail or tail[0]["role"] == "user"
+        else [{
+            "role": "user",
+            "content": (
+                "Continue from your saved notes above using tools to finish"
+                " and verify the deliverable."
+            ),
+        }]
+    )
+    self.messages = (
+        self.messages[:2]
+        + [{"role": "assistant", "content": state_block}]
+        + bridge
+        + tail
+    )
+    await self.session.log(f"context: replaced {cut - 2} messages with notes")
+    self.prompt_tokens = self.estimate_prompt_tokens()
+    await self.telemetry.emit(
+        "compaction",
+        turn=self.turn_count,
+        force=force,
+        cuts=len(cuts),
+        notes_summarized=True,
+        fallback=used_fallback,
+        prompt_tokens=self.prompt_tokens,
+    )
+    return True
+
+  def cut_unread(self) -> bool:
+    """Truncates unread tool results as a last resort when context is full."""
+    unread = [m for m in self.unread() if len(m["content"]) > 2 * UNREAD_KEEP]
+    if not unread:
+      return False
+    share = None
+    if self.llm.context_window:
+      rest = (
+          self.estimate_prompt_tokens()
+          - sum(len(m["content"]) for m in unread) // 4
+      )
+      share = (self.llm.compact_at() - rest) * 4 // len(unread)
+    for m in unread:
+      size = len(m["content"])
+      keep = size // 2 if share is None or share >= size - 100 else share
+      m["content"] = clip(m["content"], max(UNREAD_KEEP, keep))
+    self.prompt_tokens = self.estimate_prompt_tokens()
+    return True
+
+
+async def solve(session: taskbridge.Session) -> str:
+  """Runs `Agent` on `session` and returns the final answer."""
+  print(
+      f"task: workdir {session.workdir}, model {MODEL}, effort {HARNESS_EFFORT},"
+      f" {len(session.mcp_servers)} MCP server(s)",
+      file=sys.stderr,
+  )
+  return await Agent(session).run()
+
+
+if __name__ == "__main__":
+  taskbridge.run(solve)

@@ -51,6 +51,21 @@ _INSPECT_DELIV_SCRIPT = r"""
 import ast, base64, csv, hashlib, io, json, os, re, sys, zipfile
 
 paths = json.loads(base64.b64decode(sys.argv[1]).decode("utf-8"))
+# A folder deliverable ("save your answer under output/") is inspected file by file.
+_expanded = []
+for _p in paths:
+    if _p.endswith("/"):
+        if not os.path.isdir(_p):
+            _expanded.append(_p.rstrip("/"))
+            continue
+        _found = []
+        for _root, _dirs, _files in os.walk(_p):
+            _dirs[:] = sorted(d for d in _dirs if not d.startswith((".", "__")))
+            _found += [os.path.join(_root, f) for f in sorted(_files) if not f.startswith(".")]
+        _expanded += _found[:30] or [_p.rstrip("/")]
+    else:
+        _expanded.append(_p)
+paths = _expanded
 defects = []
 summary = []
 xlsx_fingerprints = {}
@@ -326,12 +341,16 @@ async def deliverables_fingerprint(session: Any, expected: list[str]) -> str:
       "import base64,hashlib,json,os\n"
       f"paths=json.loads(base64.b64decode({b64_paths!r}).decode())\n"
       "parts=[]\n"
-      "for p in paths:\n"
-      "  try:\n"
+      "for q in paths:\n"
+      "  sub=[q]\n"
+      "  if q.endswith('/') and os.path.isdir(q):\n"
+      "    sub=sorted(os.path.join(r,f) for r,_,fs in os.walk(q) for f in fs)[:500] or [q]\n"
+      "  for p in sub:\n"
+      "   try:\n"
       "    st=os.stat(p)\n"
       "    mt=getattr(st,'st_mtime_ns',int(st.st_mtime*1e9))\n"
       "    parts.append(f'{p}:{int(st.st_size)}:{mt}')\n"
-      "  except OSError:\n"
+      "   except OSError:\n"
       "    parts.append(f'{p}:MISSING')\n"
       "print('DELIV_FP:'+hashlib.sha1('\\n'.join(parts).encode()).hexdigest()[:16])\n"
   )

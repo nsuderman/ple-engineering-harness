@@ -192,7 +192,25 @@ class Agent:
     self.llm.prompt_tokens = int(val)
 
   async def detect_project_dir(self) -> str:
-    """Returns the single nested project subfolder if workdir has 0 top-level files."""
+    """Returns the task's project folder: `workdir`, or one subfolder the instruction names.
+
+    The protocol makes `workdir` the folder relative paths resolve against, so the harness
+    stays there unless `workdir` holds no top-level files and exactly one subfolder, and the
+    instruction names that subfolder by absolute path (calculation packages do: "/filesystem/
+    <project>/..."). A lone `input/` folder beside `output/` is not a project folder: descending
+    into it wrote `output/solution.py` to `input/output/solution.py` (T-017).
+    """
+    found = await self._single_subfolder()
+    if found == self.session.workdir:
+      return found
+    if re.search(re.escape(found.rstrip("/")) + r"(?![\w.-])", self.session.instruction or ""):
+      return found
+    await self.session.log(f"project dir: staying in {self.session.workdir}"
+                           f" ({found} is not named in the instruction)")
+    return self.session.workdir
+
+  async def _single_subfolder(self) -> str:
+    """Returns the single nested subfolder if workdir has 0 top-level files, else workdir."""
     code = (
         "import os\n"
         f"root = {self.session.workdir!r}\n"
@@ -227,12 +245,15 @@ class Agent:
 
   def expected_deliverables(self) -> list[str]:
     """Extracts expected deliverable file paths referenced in the task prompt."""
-    return self.guardrails.expected_deliverables(self.session.instruction or "")
+    # Relative names resolve where the model's own relative paths do (`project_dir`): the
+    # protocol's workdir, or the project subfolder an instruction names and writes relative to.
+    return self.guardrails.expected_deliverables(
+        self.session.instruction or "", self.project_dir)
 
   async def missing_deliverables(self) -> list[str]:
     """Returns expected deliverable paths that are missing or zero-byte."""
     return await self.guardrails.missing_deliverables(
-        self.session, self.session.instruction or ""
+        self.session, self.session.instruction or "", self.project_dir
     )
 
   async def run(self) -> str:
@@ -246,6 +267,9 @@ class Agent:
         else min(FINISH_MARGIN_SEC, max(left, 0) / 4)
     )
     self.project_dir = await self.detect_project_dir()
+    # Deliverables that already exist now (a stub to replace) count as missing until they change.
+    await self.guardrails.record_baseline(self.session, self.expected_deliverables())
+    await self.session.log(f"deliverables: {json.dumps(self.expected_deliverables())[:400]}")
     audit_brief = ""
     if PARALLEL_AUDIT_WORKERS > 0 and (left is None or left > 900):
       (
@@ -626,6 +650,7 @@ class Agent:
           telemetry=self.telemetry,
           checker_exists=bool(self.checker_state.get("exists")),
           checker_passed=bool(self.checker_state.get("passed")),
+          written_files=self.wrote_files,
       )
       if workflow_note:
         self.messages[-1]["content"] += f"\n{workflow_note}"
@@ -1206,8 +1231,9 @@ class Agent:
                 not written_path.startswith("/tmp/")
                 or written_path.startswith(self.project_dir.rstrip("/") + "/")
             ):
-              expected_set = set(self.expected_deliverables())
-              if written_path in expected_set:
+              expected_list = self.expected_deliverables()
+              if written_path in expected_list or any(
+                  e.endswith("/") and written_path.startswith(e) for e in expected_list):
                 self._deliverables_dirty = True
                 self.last_audit_verdict = ""
                 self._last_deliv_action_ok = True

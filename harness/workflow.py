@@ -53,6 +53,20 @@ def detect_task_mode(expected: list[str], instruction: str, n_mcp_servers: int) 
   return "calc" if calc_cues >= 2 else "document"
 
 
+_HARNESS_SCRATCH = frozenset({CHECKER_NAME, "solver.py", "build_deliverables.py", "results.json",
+                              "inputs.json"})
+
+
+def _looks_like_deliverable(path: str) -> bool:
+  """True for a document-type file the model wrote outside /tmp that is not harness scratch."""
+  p = str(path or "")
+  if not p.startswith("/") or p.startswith("/tmp/"):
+    return False
+  base = posixpath.basename(p).lower()
+  ext = posixpath.splitext(base)[1]
+  return base not in _HARNESS_SCRATCH and (ext in _DOC_EXTS or ext in _CALC_EXTS) and ext != ".py"
+
+
 def step_budget(step_id: str, max_turns: int) -> int:
   """Soft per-step turn budget (guidance only), scaled to the current turn budget."""
   floor_val, frac = {
@@ -255,6 +269,7 @@ class WorkflowEngine:
       telemetry: Any,
       checker_exists: bool = False,
       checker_passed: bool = False,
+      written_files: Any = (),
   ) -> str:
     """Reads exit artifacts, advances the step, and returns the banner/skill/notes text."""
     if not self.enabled:
@@ -271,7 +286,9 @@ class WorkflowEngine:
     if expected_deliverables:
       self.deliverables_ready = not missing_deliverables
     else:
-      self.deliverables_ready = await self._size(session, DRAFT_NOTE_PATH) >= 200
+      # No deliverable named: a document-type file written outside /tmp counts. DRAFT.md is a
+      # working note and is never graded, so it no longer stands in for the deliverable (T-018).
+      self.deliverables_ready = any(_looks_like_deliverable(p) for p in written_files or ())
     results_path = posixpath.join(project_dir, "results.json")
     self.results_ready = await self._read_json_ok(session, results_path, min_bytes=20)
     self.rebuilt_after_results = False

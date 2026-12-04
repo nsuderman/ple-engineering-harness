@@ -19,13 +19,44 @@ SCRATCH_SCRIPT_RE = re.compile(
     re.I,
 )
 _PARSE_SCRIPT_RE = re.compile(r"^(?:parse|consolidate)_.*\.py$", re.I)
+_DELIV_EXT = r"(?:zip|py|ifc|xlsx|xlsm|pdf|docx|csv|json|md|txt|dxf|yaml|yml|inp|idf|xml)"
 DELIVERABLE_PATH_RE = re.compile(
-    r"(/(?:filesystem|app)/[^\s`'\"<>(),;]+?\.(?:zip|py|ifc|xlsx|xlsm|pdf|docx|csv|json|md|txt|dxf|yaml|yml|inp|idf|xml))"
+    r"(/(?:filesystem|app)/[^\s`'\"<>(),;]+?\." + _DELIV_EXT + r")(?![\w])"
 )
+# A relative path or bare file name: `output/solution.py`, Memo_v2.docx, Correspondence/Client/x.docx.
+RELATIVE_PATH_RE = re.compile(
+    r"(?<![\w/.\-])((?:[\w.\-]+/)*[\w\-][\w.\-]*\." + _DELIV_EXT + r")(?![\w/])"
+)
+# A folder named as the place for the answer: "under `output/`", "into /app/output/".
+FOLDER_RE = re.compile(r"\b(?:under|into|in|to)\s+`?((?:/[\w.\-]+)*/?(?:[\w.\-]+/)+)`?", re.I)
 DELIVERABLE_CUE_RE = re.compile(
-    r"\b(write|deliver|deliverable|save|create|produce|submit|output|submission)\b",
+    r"\b(?:writ(?:e|es|ing|ten)|deliver\w*|sav(?:e|ed|es|ing)|creat(?:e|ed|ing)|produc(?:e|ed|ing)"
+    r"|submi\w*|output|named|return|issue|put|filed|upload\w*|submission)\b",
     re.I,
 )
+# Words between the cue and a relative path that mark the path as an input, not the output.
+_INPUT_VETO_RE = re.compile(
+    r"\b(?:from|against|using|per|see|read|reference|according|template|example|based"
+    r"|containing|contains|contain|inside|within|including|includes|include)\b", re.I)
+_OUTPUT_DIRS = ("output/", "outputs/", "submission/", "deliverables/")
+_INPUT_PREFIXES = ("input/", "inputs/", "docs/", "doc/", "reference/", "references/", "library/",
+                   "templates/", "project/")
+
+
+def _sentence_before(text: str, pos: int, limit: int = 200) -> str:
+  """Returns the text of the current sentence (or line) before `pos`, at most `limit` chars."""
+  start = max(0, pos - limit)
+  head = text[start:pos]
+  cut = max(head.rfind("\n"), head.rfind(". "), head.rfind("? "), head.rfind("! "))
+  return head[cut + 1:] if cut >= 0 else head
+
+
+def _join(workdir: str, rel: str) -> str:
+  keep_slash = rel.endswith("/")
+  out = posixpath.normpath(posixpath.join(workdir, rel))
+  return out + "/" if keep_slash else out
+
+
 _DELIV_EXTS = (".zip", ".xlsx", ".xlsm", ".docx", ".pdf", ".dxf")
 _VAULT_LEDGER_PATHS = frozenset({
     "/tmp/_ple_vault/vault_truth.md",
@@ -53,34 +84,167 @@ def is_scratch_extract_file(path: str) -> bool:
 class Guardrails:
   """Encapsulates deliverable discovery, phase inference, and pre/post-turn hooks."""
 
-  def expected_deliverables(self, instruction: str) -> list[str]:
-    """Extracts expected deliverable file paths referenced in the task prompt."""
+  def __init__(self) -> None:
+    self._baseline: dict[str, Any] = {}
+
+  def expected_deliverables(self, instruction: str, workdir: str = "") -> list[str]:
+    """Extracts the deliverables the task prompt asks for, as absolute paths.
+
+    Absolute paths count when they sit under an output folder or follow an output cue.
+    Relative paths and bare file names count under the same rules, resolved against `workdir`
+    (the folder the model's own relative paths resolve to). A folder named as the place
+    for the answer ("Save the files ... under `output/`") is returned with a trailing `/`.
+    """
+    text = instruction or ""
     paths: list[str] = []
-    for match in DELIVERABLE_PATH_RE.finditer(instruction or ""):
+
+    def add(path: str) -> None:
+      if path not in paths:
+        paths.append(path)
+
+    for match in DELIVERABLE_PATH_RE.finditer(text):
       path = match.group(1)
       if (
-          path.endswith("/task.md")
+          path.lower().endswith("/task.md")
           or "/project/" in path
           or "/library/" in path
           or "/templates/" in path
       ):
         continue
-      ctx = instruction[max(0, match.start() - 140) : match.start()]
+      ctx = text[max(0, match.start() - 140) : match.start()]
       if (
           "/output/" in path
           or "/submission/" in path
           or DELIVERABLE_CUE_RE.search(ctx)
       ):
-        if path not in paths:
-          paths.append(path)
+        add(path)
+    if not workdir:
+      return paths
+    absolute = list(paths)
+    for match in RELATIVE_PATH_RE.finditer(text):
+      rel = match.group(1)
+      low = rel.lower()
+      # A short form of an absolute deliverable already found ("`output/submission.zip`").
+      if any(a.endswith("/" + rel) for a in absolute):
+        continue
+      if low.startswith(_INPUT_PREFIXES) or posixpath.basename(low) == "task.md":
+        continue
+      if low.startswith(_OUTPUT_DIRS):
+        add(_join(workdir, rel))
+        continue
+      sent = _sentence_before(text, match.start())
+      cues = list(DELIVERABLE_CUE_RE.finditer(sent))
+      if not cues:
+        continue
+      between = sent[cues[-1].end():]
+      if _INPUT_VETO_RE.search(between):
+        continue
+      add(_join(workdir, rel))
+    for match in FOLDER_RE.finditer(text):
+      folder = match.group(1)
+      if folder.startswith("/") and not folder.startswith(("/filesystem/", "/app/")):
+        continue
+      low = folder.lower()
+      if low.startswith(_INPUT_PREFIXES) or "/tmp" in low:
+        continue
+      if not DELIVERABLE_CUE_RE.search(_sentence_before(text, match.start())):
+        continue
+      if any(("/" + folder.strip("/") + "/") in a for a in absolute):
+        continue  # the folder of an absolute deliverable already found
+      full = folder if folder.startswith("/") else _join(workdir, folder)
+      if not any(p.startswith(full) for p in paths):
+        add(full)
     return paths
 
+  async def _signatures(self, session: Any, paths: list[str]) -> dict[str, Any] | None:
+    """Returns {path: signature or None} for files and folders; None if the probe failed."""
+    code = (
+        "import hashlib,json,os,sys\n"
+        "paths=json.loads(sys.argv[1]); out={}\n"
+        "def sig(p):\n"
+        "  st=os.stat(p)\n"
+        "  if st.st_size==0: return [0,'']\n"
+        "  h=''\n"
+        "  if st.st_size<=50*1024*1024:\n"
+        "    with open(p,'rb') as f: h=hashlib.sha1(f.read()).hexdigest()\n"
+        "  return [st.st_size,h or str(st.st_mtime_ns)]\n"
+        "for p in paths:\n"
+        "  try:\n"
+        "    if p.endswith('/'):\n"
+        "      if not os.path.isdir(p): out[p]=None; continue\n"
+        "      items={}\n"
+        "      for root,dirs,files in os.walk(p):\n"
+        "        dirs[:]=[d for d in dirs if not d.startswith(('.','__'))]\n"
+        "        for f in files:\n"
+        "          if f.startswith('.'): continue\n"
+        "          fp=os.path.join(root,f)\n"
+        "          try: items[os.path.relpath(fp,p)]=sig(fp)\n"
+        "          except OSError: pass\n"
+        "          if len(items)>=500: break\n"
+        "      out[p]=items\n"
+        "    else:\n"
+        "      out[p]=sig(p) if os.path.isfile(p) else None\n"
+        "  except OSError:\n"
+        "    out[p]=None\n"
+        "print('SIGS:'+json.dumps(out))\n"
+    )
+    code_b64 = base64.b64encode(code.encode()).decode()
+    arg_b64 = base64.b64encode(json.dumps(paths).encode()).decode()
+    cmd = (f"python3 -c \"import base64,sys; sys.argv=['s', base64.b64decode('{arg_b64}').decode()];"
+           f" exec(base64.b64decode('{code_b64}').decode())\"")
+    try:
+      res = await session.exec(cmd, 30)
+    except taskbridge.TaskError:
+      return None
+    for line in reversed((res.get("output") or "").splitlines()):
+      if line.startswith("SIGS:"):
+        try:
+          return json.loads(line[5:])
+        except ValueError:
+          return None
+    return None
+
+  async def record_baseline(self, session: Any, paths: list[str]) -> None:
+    """Records what each deliverable looks like at the start (a stub, a prior version, nothing)."""
+    if not paths:
+      return
+    sigs = await self._signatures(session, paths)
+    if sigs:
+      self._baseline = {p: v for p, v in sigs.items() if v}
+
   async def missing_deliverables(
-      self, session: Any, instruction: str
+      self, session: Any, instruction: str, workdir: str = ""
   ) -> list[str]:
-    """Returns expected deliverable paths that are missing or zero-byte."""
+    """Returns the deliverables not yet produced.
+
+    A file is missing if it is absent, empty, or unchanged since the start (a stub the task
+    asks to replace). A folder is missing until it holds a non-empty file that is new or
+    changed since the start.
+    """
+    expected = self.expected_deliverables(instruction, workdir)
+    if not expected:
+      return []
+    sigs = await self._signatures(session, expected)
+    if sigs is None:
+      return await self._missing_by_read(session, expected)
     missing: list[str] = []
-    for path in self.expected_deliverables(instruction):
+    for path in expected:
+      cur, base = sigs.get(path), self._baseline.get(path)
+      if path.endswith("/"):
+        base = base or {}
+        fresh = [k for k, v in (cur or {}).items() if v and v[0] > 0 and base.get(k) != v]
+        if not fresh:
+          missing.append(path)
+      elif not cur or cur[0] == 0 or (base is not None and cur == base):
+        missing.append(path)
+    return missing
+
+  async def _missing_by_read(self, session: Any, expected: list[str]) -> list[str]:
+    """Fallback when the probe cannot run: absent or empty files count as missing."""
+    missing: list[str] = []
+    for path in expected:
+      if path.endswith("/"):
+        continue
       try:
         data = await session.read_file(path)
       except taskbridge.TaskError as exc:

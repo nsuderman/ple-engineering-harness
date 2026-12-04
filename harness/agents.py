@@ -92,8 +92,8 @@ WORKFLOW_DOCUMENT = """Workflow (document / review / reply task). The harness tr
 1. `contract`: write `/tmp/_ple_vault/CONTRACT.json` (required outputs, structure, governing documents, constraints), \
 `<project_dir>/check_deliverables.py` (checks the required files, sections and fields) and \
 `/tmp/_ple_vault/REQUIREMENTS.csv` (facts and requirements with doc_id + clause).
-2. `draft`: write the complete document in its required format and location (or `/tmp/_ple_vault/DRAFT.md` if none is \
-named), citing documents and clauses. If the task has apps/tools, read their current records first.
+2. `draft`: write the complete document in its required format and location (if none is named, in the working \
+directory in the format the task implies; `/tmp/_ple_vault/DRAFT.md` holds notes only and is never graded), citing documents and clauses. If the task has apps/tools, read their current records first.
 3. `refine`: check every claim with `clause_search` or the app record, record each in `/tmp/_ple_vault/VERIFIED.md`, carry out \
 the app actions the task requires and confirm them, update the document.
 4. `audit_fix`: `run_auditor()`, fix what it finds, recheck, finish."""

@@ -5,7 +5,9 @@ format and location, so the run is gradable from here on. Refine afterwards.
 
 ## Exit artifact
 Every expected deliverable exists in the required format and passes `check_deliverables.py`.
-If the task names no output file, write the draft to `/tmp/_ple_vault/DRAFT.md`.
+If the task names no output file, save the document where the task's answer is read (the
+working directory, or the folder the task names) in the format it implies, for example `.docx`.
+`/tmp/_ple_vault/DRAFT.md` is for working notes only: it is never graded.
 
 ## How
 1. Follow the required structure exactly: sections, headings, fields, ordering, length limits,

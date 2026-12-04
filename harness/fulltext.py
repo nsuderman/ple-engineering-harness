@@ -120,21 +120,6 @@ def xlsx_text(path):
     wb.close()
     return "\n".join(out)
 
-def dxf_text(path):
-    import ezdxf
-    doc = ezdxf.readfile(path)
-    out = [f"[DXF layers: {', '.join(ly.dxf.name for ly in doc.layers)}]"]
-    for ent in doc.modelspace():
-        t = ent.dxftype()
-        if t == "TEXT":
-            out.append(f"{ent.dxf.layer}: {ent.dxf.text}")
-        elif t == "MTEXT":
-            out.append(f"{ent.dxf.layer}: {ent.text}")
-        elif t == "INSERT":
-            for att in getattr(ent, "attribs", []):
-                out.append(f"{ent.dxf.layer}: {att.dxf.tag}={att.dxf.text}")
-    return "\n".join(out)
-
 def csv_text(path):
     lines = []
     with open(path, "r", encoding="utf-8", errors="replace") as f:
@@ -151,8 +136,6 @@ def extract(path, ext):
         return docx_text(path)
     if ext in (".xlsx", ".xlsm"):
         return xlsx_text(path)
-    if ext == ".dxf":
-        return dxf_text(path)
     if ext == ".csv":
         return csv_text(path)
     if ext in EXTRA_EXTS:

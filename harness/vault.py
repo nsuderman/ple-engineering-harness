@@ -247,24 +247,6 @@ def read_doc(fpath, ext):
                 break
         wb.close()
         return "\n".join(out)[:25000]
-    if ext == ".dxf":
-        import ezdxf
-        doc = ezdxf.readfile(fpath)
-        layers = [ly.dxf.name for ly in doc.layers]
-        texts = [f"[DXF layers: {', '.join(layers[:40])}]"]
-        for ent in doc.modelspace():
-            dxft = ent.dxftype()
-            if dxft == "TEXT" and getattr(ent.dxf, "text", None):
-                texts.append(ent.dxf.text)
-            elif dxft == "MTEXT":
-                texts.append(ent.text)
-            elif dxft == "INSERT":
-                for att in getattr(ent, "attribs", []):
-                    if getattr(att.dxf, "text", None):
-                        texts.append(f"{att.dxf.tag}={att.dxf.text}")
-            if sum(len(x) for x in texts) >= 12000:
-                break
-        return "\n".join(texts)[:12000]
     return ""
 
 SUP_NAME_RE = re.compile(r"(?:^|[^a-z0-9])(superseded|cancelled|canceled|void|obsolete)(?:[^a-z0-9]|$)", re.I)
@@ -416,7 +398,7 @@ MONTHS = {
 }
 AUTH_TAGS = {"#rfi", "#addendum", "#ahj", "#correspondence", "#superseding"}
 BASE_TAGS = {"#spec", "#drawing", "#schedule", "#criteria", "#vendor", "#standard", "#mechanical", "#structural", "#electrical", "#civil"}
-EXT_TAGS = {".pdf": "#pdf", ".docx": "#docx", ".xlsx": "#xlsx", ".xlsm": "#xlsx", ".csv": "#csv", ".dxf": "#dxf"}
+EXT_TAGS = {".pdf": "#pdf", ".docx": "#docx", ".xlsx": "#xlsx", ".xlsm": "#xlsx", ".xls": "#xlsx", ".csv": "#csv", ".dxf": "#dxf"}
 STOP_STEMS = {"readme", "index", "notes", "data", "table", "sheet", "task", "draft", "final", "summary", "schedule", "report"}
 
 def extract_dates(txt):

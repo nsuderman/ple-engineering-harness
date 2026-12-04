@@ -90,11 +90,14 @@ and `build_commands`: the shell commands that regenerate every deliverable from 
 requirement with doc_id + clause; keep appending to it).
 2. `draft`: write the build script(s) that read a first `<project_dir>/results.json` of best current values (by default \
 `build_deliverables.py`; a program the task asks for is itself part of the build), run them, and get every deliverable \
-on disk in its final format, passing the checker. Fill any requirement-tracing table or basis note the task asks for \
-from REQUIREMENTS.csv.
+on disk in its final format, passing the checker. Write a program or file the task asks for at its required path from \
+the first version and improve it there in place; never delete a draft before its replacement exists. Fill any \
+requirement-tracing table or basis note the task asks for from REQUIREMENTS.csv.
 3. `refine`: compute the values from the parsed project data and governing criteria (by default in `solver.py`, writing \
 `results.json`), rerun the `build_commands` and `python3 check_deliverables.py`, and repeat until the values are right.
-4. `audit_fix`: `run_auditor()`, fix every CRITICAL/MAJOR finding at its root, rebuild, recheck, finish."""
+4. `audit_fix`: `run_auditor()`, fix every CRITICAL/MAJOR finding at its root, rebuild, recheck, finish. A fix that \
+rewrites `results.json` puts the step back to `refine` until the `build_commands` have rebuilt every deliverable from it \
+and the checker passes again."""
 
 WORKFLOW_DOCUMENT = """Workflow (document / review / reply task). The harness tracks the step in `/tmp/_ple_vault/STATE.json`:
 1. `contract`: write `/tmp/_ple_vault/CONTRACT.json` (required outputs, structure, governing documents, constraints), \

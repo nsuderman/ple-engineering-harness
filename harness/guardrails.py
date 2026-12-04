@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import collections
+import fnmatch
 import hashlib
 import json
 import posixpath
@@ -75,6 +76,38 @@ _GATE_ALLOW_BASH_RE = re.compile(
 )
 
 
+_AUTHORED_EXTS = (".py", ".md", ".txt", ".sh", ".js", ".ts", ".tex", ".r", ".jl", ".m")
+_SHELL_SPLIT_RE = re.compile(r"&&|\|\||[;|\n]")
+
+
+def deleted_own_files(command: str, wrote_files: set[str]) -> list[str]:
+  """Returns the authored files (code or prose the agent wrote outside /tmp) a shell `rm` would delete.
+
+  Matching is by base name (with shell globs), since the command may `cd` first.
+  """
+  own = {}
+  for p in wrote_files or ():
+    if not p.startswith("/tmp/") and p.lower().endswith(_AUTHORED_EXTS):
+      own.setdefault(posixpath.basename(p), p)
+  if not own:
+    return []
+  hits: list[str] = []
+  for seg in _SHELL_SPLIT_RE.split(command or ""):
+    words = seg.split()
+    while words and (words[0] in ("sudo", "command", "exec") or "=" in words[0]):
+      words = words[1:]
+    if not words or posixpath.basename(words[0]) != "rm":
+      continue
+    for target in words[1:]:
+      if target.startswith("-"):
+        continue
+      pat = posixpath.basename(target.strip("'\"").rstrip("/"))
+      for base, full in own.items():
+        if fnmatch.fnmatchcase(base, pat) and full not in hits:
+          hits.append(full)
+  return hits
+
+
 def is_scratch_extract_file(path: str) -> bool:
   """Returns True for throwaway single-file extract/inspect Python scripts."""
   base = posixpath.basename(str(path or "").strip())
@@ -86,6 +119,7 @@ class Guardrails:
 
   def __init__(self) -> None:
     self._baseline: dict[str, Any] = {}
+    self._delete_confirm = ""
 
   def expected_deliverables(self, instruction: str, workdir: str = "") -> list[str]:
     """Extracts the deliverables the task prompt asks for, as absolute paths.
@@ -354,6 +388,7 @@ class Guardrails:
        run_auditor and reading the agent's own files / vault ledgers stay open.
     2. Anti-loop guards: identical rewrite without running, the same call three times.
     3. run_auditor needs deliverables on disk.
+    4. A shell `rm` of code or prose the agent wrote is refused once (send it again to confirm).
     The workflow engine never blocks; there is no scratch-script lock.
     """
     del turn_count, max_turns, scratch_scripts_written
@@ -403,6 +438,25 @@ class Guardrails:
             " and have not run it since. Run it with bash instead of rewriting it.",
             "duplicate_write",
         )
+
+    if name == "bash" and isinstance(args, dict):
+      cmd = str(args.get("command") or "")
+      doomed = deleted_own_files(cmd, wrote_files)
+      key = " ".join(cmd.split())
+      if doomed and self._delete_confirm != key:
+        self._delete_confirm = key
+        return (
+            False,
+            "NOT RUN (keep drafts): this command deletes file(s) you wrote this run: "
+            + ", ".join(doomed[:6])
+            + ". Deleting a draft throws away the work in it. Fix it in place with edit_file,"
+            " or write the replacement first, ideally straight at the deliverable path,"
+            " overwriting it as it improves. If deleting is really intended, send the exact"
+            " same command again.",
+            "delete_own_draft",
+        )
+      if doomed:
+        self._delete_confirm = ""
 
     sig: tuple[str, str] | None = None
     if name == "read_file" and isinstance(args, dict):

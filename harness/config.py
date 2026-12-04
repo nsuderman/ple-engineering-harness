@@ -298,6 +298,10 @@ FULLTEXT_BUDGET_SEC = int(os.environ.get("FULLTEXT_BUDGET_SEC", "150") or 150)
 TASK_MODE = os.environ.get("TASK_MODE", "").strip().lower()
 MAX_TURNS = _PROFILE["max_turns"]
 STALL_WARN_TURNS = _PROFILE["stall_warn_turns"]
+# After a main turn spends its whole reasoning cap (or loops), the next turns think lighter:
+# this many turns after the first such turn in a workflow step, the rest of the step after
+# the second.
+LIGHT_THINK_TURNS = 6
 STALL_GATE_TURNS = _PROFILE["stall_gate_turns"]
 STALL_STOP_TURNS = _PROFILE["stall_stop_turns"]
 AUDIT_MAX_TOKENS = _PROFILE["audit_max_tokens"]

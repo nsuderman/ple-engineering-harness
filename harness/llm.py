@@ -607,6 +607,8 @@ class LLMRuntime:
     self.responses = MODEL.lower().startswith(RESPONSES_MODELS)
     self.allow_chat_template_kwargs = True
     self._last_main_used_no_think = False
+    # Set by the main loop after a turn spent its whole reasoning cap: low effort, half the cap.
+    self.light_think = False
     self._param_lock = asyncio.Lock()
     self._audit_lock = asyncio.Lock()
     self._audit_seq = 0
@@ -831,6 +833,11 @@ class LLMRuntime:
     self.max_output = self.output_limit()
     use_no_think = bool(no_think and self.allow_chat_template_kwargs)
     self._last_main_used_no_think = use_no_think
+    light = bool(self.light_think) and not use_no_think
+    effort = dict(self.effort)
+    if light and effort.get("reasoning_effort") not in (None, "minimal", "low"):
+      effort["reasoning_effort"] = "low"
+    reasoning_cap = 0 if use_no_think else (MAX_REASONING_CHARS // 2 if light else MAX_REASONING_CHARS)
     reply = Reply()
     t0 = time.monotonic()
 
@@ -843,7 +850,7 @@ class LLMRuntime:
             tool_choice,
             self.max_output,
             reasoning_effort=(
-                None if use_no_think else self.effort.get("reasoning_effort")
+                None if use_no_think else effort.get("reasoning_effort")
             ),
             require_nonempty_tools=False,
         )
@@ -864,13 +871,13 @@ class LLMRuntime:
             "chat_template_kwargs": {"enable_thinking": False}
         }
       else:
-        kwargs.update(self.effort)
+        kwargs.update(effort)
       await self._consume_chat_stream(
           reply,
           kwargs,
           check_tool_args=True,
           close_on_loop=True,
-          max_reasoning_chars=(0 if use_no_think else MAX_REASONING_CHARS),
+          max_reasoning_chars=reasoning_cap,
       )
 
     try:

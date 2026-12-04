@@ -66,6 +66,7 @@ from harness.config import (
     HARNESS_TIME_BUDGET_SEC,
     KEEP_FULL_TOOL_RESULTS,
     KEEP_RECENT_RESULTS,
+    LIGHT_THINK_TURNS,
     MAX_TOOLS,
     MAX_TURNS,
     MIN_EXTEND_SEC,
@@ -152,6 +153,9 @@ class Agent:
     self.turn_count: int = 0
     self.verification_passes: int = 0
     self.loop_breaks: int = 0
+    self.think_caps_in_step: int = 0
+    self.light_think_until: int = 0
+    self._light_step: str = ""
     self.qa_reviewed: bool = False
     self.task_md_brief: str = ""
     self.workers_called_since_action: bool = False
@@ -441,6 +445,10 @@ class Agent:
         return await self.finish("Time is almost up.")
       use_no_think_turn = force_no_think_next
       force_no_think_next = False
+      step_now = self.workflow.current_step if self.workflow.enabled else ""
+      if step_now != self._light_step:
+        self._light_step, self.think_caps_in_step, self.light_think_until = step_now, 0, 0
+      self.llm.light_think = self.turn_count <= self.light_think_until
       if use_no_think_turn:
         await self.session.log(
             f"turn {self.turn_count}: retrying with enable_thinking=False"
@@ -474,6 +482,7 @@ class Agent:
 
       if reply.finish == "repetition_loop":
         self.loop_breaks += 1
+        await self.note_think_cap(reply.finish)
         await self.session.log(
             f"loop: cut off repetitive reply ({len(reply.text)} text /"
             f" {len(reply.reasoning)} reasoning chars, break #{self.loop_breaks})"
@@ -519,6 +528,7 @@ class Agent:
         ):
           nudges += 1
           force_no_think_next = True
+          await self.note_think_cap(reply.finish)
           await self.session.log(
               f"turn {self.turn_count}: hit {reply.finish}"
               f" ({self.llm.max_output} max_output / {len(reply.reasoning)}"
@@ -1421,6 +1431,20 @@ class Agent:
         "exit code"
         f" {result['exit_code']}{note}\n{result['output'] or '(no output)'}"
     )
+
+  async def note_think_cap(self, finish: str) -> None:
+    """After a turn ends in its reasoning cap or a loop, think lighter for a while (in this step)."""
+    self.think_caps_in_step += 1
+    whole_step = self.think_caps_in_step >= 2
+    self.light_think_until = (
+        10**9 if whole_step else self.turn_count + 1 + LIGHT_THINK_TURNS)
+    await self.session.log(
+        f"think: {finish} #{self.think_caps_in_step} in step {self._light_step or '-'};"
+        " lighter thinking " + ("for the rest of the step" if whole_step
+                                else f"through turn {self.light_think_until}"))
+    await self.telemetry.emit(
+        "think_mode", turn=self.turn_count, finish=finish, caps_in_step=self.think_caps_in_step,
+        light_until=None if whole_step else self.light_think_until, step=self._light_step)
 
   async def complete_main(self, head: str, no_think: bool = False) -> Any:
     """One main-loop model call; queued pictures ride along on this call only (T-019).

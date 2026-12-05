@@ -1115,7 +1115,11 @@ class Agent:
     Returns:
       True if the stall was handled and the run should continue.
     """
-    if not missing_now or left is None or self.stall_rescues >= STALL_RESCUES:
+    # deliverables that exist but fail their format check (placeholders, broken files) are as bad
+    # as missing ones: a stop here ships them as they are
+    broken = ([] if missing_now else
+              list((getattr(self, "checker_state", None) or {}).get("format_fails") or [])[:3])
+    if (not missing_now and not broken) or left is None or self.stall_rescues >= STALL_RESCUES:
       return False
     # keep enough time to act on the rescue: 10% of the run, between 2 and 10 minutes
     need = max(120.0, min(600.0, 0.10 * (self.run_start_left or 6000.0)))
@@ -1125,6 +1129,15 @@ class Agent:
     stalled = self.turns_since_write
     self.turns_since_write = STALL_GATE_TURNS
     self.gate_read_only = True
+    if broken:
+      self.messages[-1]["content"] += (
+          f"\n[STALL RESCUE {self.stall_rescues}/{STALL_RESCUES} — {stalled} turns without writing a"
+          " file, and the deliverables on disk fail their format check: " + " | ".join(broken)
+          + ". Stopping now would submit them like that. Exploration stays locked: put the results"
+          " you have into the build script (write_file / edit_file), run it so every deliverable is"
+          " a complete, valid file, and package the result at the exact required path(s) now.]"
+      )
+      return True
     self.messages[-1]["content"] += (
         f"\n[STALL RESCUE {self.stall_rescues}/{STALL_RESCUES} — {stalled}"
         " turns without writing a file, and required deliverable(s) are"

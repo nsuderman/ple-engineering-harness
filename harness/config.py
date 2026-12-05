@@ -328,6 +328,9 @@ DONE_PARTIAL_FRAC = float(os.environ.get("DONE_PARTIAL_FRAC", "0.1") or 0)
 # viewed drawings for 30 turns with no deliverable through two build nudges and three boards; it13
 # rebuilt for 40 turns while the same items stayed MISSING on four boards. 0 = off.
 BOARD_LOCK = os.environ.get("BOARD_LOCK", "1" if LEAN else "0") not in ("0", "", "false", "no")
+# T-060: compare the model's own check script with the task statement and name stated rules it never tests
+CHECK_COVERAGE = os.environ.get("CHECK_COVERAGE", "1") not in ("0", "", "false", "no")
+CHECK_COVERAGE_MAX = int(os.environ.get("CHECK_COVERAGE_MAX", "2") or 0)
 STOP_BACKSTOP_TURNS = HARD_MAX_TURNS or int(os.environ.get("STOP_BACKSTOP_TURNS", "400") or 400)
 # Local testing only: end the run after this many seconds (0 = use the task's real limit), so every
 # time-based rule (first draft, budget extension, finish margin, safety net) is exercised in a short

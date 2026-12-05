@@ -231,6 +231,7 @@ class Agent:
     self.last_audit_verdict: str = ""
     self.last_audit_serious: int = 0
     self.keeper = Keeper()
+    self.coverage = review_mod.CheckCoverage()  # T-060
     self.restored_turn: int = 0
     self.audit_extensions: int = 0
     self.lean_build_nudged_at: int = 0
@@ -1084,9 +1085,13 @@ class Agent:
     warn = await self.keeper.after_check(self, expected, bool(res.get("passed")))
     if res.get("passed") and not warn:
       await checkpoint.save_package(self, "pass")  # development only (HARNESS_CHECKPOINT=1)
+    cov = ""
+    if self.coverage.due(res, bool((prev or {}).get("passed"))):
+      cov = await self.coverage.run(self, res)  # T-060
+      cov = ("\n" + cov) if cov else ""
     if res.get("passed") and prev.get("passed") and not force:
-      return warn
-    return checker_mod.format_result(res) + warn
+      return warn + cov
+    return checker_mod.format_result(res) + warn + cov
 
   async def package_safety_net(self, reason: str) -> list[dict[str, Any]]:
     """Builds or refreshes zip deliverables from the files beside them; never raises."""

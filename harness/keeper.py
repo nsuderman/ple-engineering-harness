@@ -19,13 +19,14 @@ import shlex
 from typing import Any
 
 KEEP_DIR = "/tmp/_ple_keep/good"
+PEAK_DIR = "/tmp/_ple_keep/peak"  # T-061: the largest version of each deliverable seen at any check
 SHRINK_FRACTION = 0.6  # below 60% of the kept measure is a regression
 MIN_LOSS = 3  # and at least this many units (rows, paragraphs, lines) lost
 
 # Runs in the task container with the standard library only. Prints {path: measure}.
 _MEASURE_PY = r'''
 import json, os, re, sys, zipfile
-TEXT = (".csv", ".tsv", ".txt", ".md", ".json", ".dxf", ".py", ".yaml", ".yml", ".xml", ".html", ".tex", ".inp", ".idf")
+TEXT = (".csv", ".tsv", ".txt", ".md", ".json", ".dxf", ".py", ".yaml", ".yml", ".xml", ".html", ".tex", ".inp", ".idf", ".ifc")
 def units_of(name, data):
     n = name.lower()
     if n.endswith((".xlsx", ".xlsm")):
@@ -200,6 +201,25 @@ async def restore(session: Any, measures: dict[str, Any], only: list[str] | None
   return files if (res.get("output") or "").strip().endswith("ok") else []
 
 
+def size_of(m: dict[str, Any]) -> int:
+  """One comparable size for a measure: summed units (members too), else bytes."""
+  if not m or not m.get("exists"):
+    return -1
+  if "members" in m:
+    return sum((mm.get("units") if isinstance(mm.get("units"), int) else mm.get("bytes") or 0)
+               for mm in m["members"].values())
+  return m["units"] if isinstance(m.get("units"), int) else (m.get("bytes") or 0)
+
+
+async def keep_peak(session: Any, paths: list[str]) -> bool:
+  """Copies these deliverables into PEAK_DIR (other files already there stay)."""
+  if not paths:
+    return False
+  rel = " ".join(shlex.quote(p.lstrip("/")) for p in paths)
+  res = await session.exec(f"mkdir -p {PEAK_DIR} && cd / && cp --parents {rel} {PEAK_DIR}/", 120)
+  return not res.get("exit_code")
+
+
 class Keeper:
   """Per-run state: the kept measures and the turn they were taken at."""
 
@@ -207,6 +227,36 @@ class Keeper:
     self.good: dict[str, Any] = {}
     self.good_turn: int = 0
     self.warned_for: str = ""
+    # T-061: the kept copy only covers deliverables that passed the checks. Overnight it19's IFC
+    # model never passed (schema errors), a rewrite to fix them dropped 5 of 7 buildings, and that
+    # shrunk model was the first thing kept, so nothing warned. The peak is the largest version of
+    # each deliverable seen at any check, passed or not; a big drop below it warns (no restore).
+    self.peak: dict[str, Any] = {}
+    self.peak_turn: dict[str, int] = {}
+    self.warned_peak: str = ""
+
+  async def peak_check(self, agent: Any, now: dict[str, Any]) -> str:
+    """Warns once per loss set when deliverables fall well below their peak; then raises the peak."""
+    pairs = compare_paths(self.peak, now) if self.peak else []
+    grown = [p for p, m in now.items()
+             if m.get("exists") and not m.get("listed") and size_of(m) > max(0, size_of(self.peak.get(p, {})))]
+    if grown and await keep_peak(agent.session, grown):
+      for p in grown:
+        self.peak[p], self.peak_turn[p] = now[p], agent.turn_count
+    if not pairs:
+      return ""
+    lost = [x for _, x in pairs]
+    turns = sorted({self.peak_turn.get(p, 0) for p, _ in pairs})
+    await agent.telemetry.emit("peak_regression", turn=agent.turn_count, lost=lost[:8], peak_turns=turns)
+    key = "|".join(lost)
+    if key == self.warned_peak:
+      return ""
+    self.warned_peak = key
+    return (
+        "\n[CONTENT LOST — your deliverables were larger at turn " + ", ".join(map(str, turns)) +
+        " than now: " + "; ".join(lost[:6]) + ". A rebuild dropped that content (often while fixing"
+        " another problem). The larger version is in " + PEAK_DIR + ": bring the dropped content"
+        " back while keeping your fixes, unless dropping it was deliberate.]")
 
   def gone_candidates(self) -> list[str]:
     """Kept files listed from a deliverable folder (checked for having been moved out)."""
@@ -232,12 +282,13 @@ class Keeper:
           ". Restore what was dropped (the earlier version is in " + KEEP_DIR + "), or rebuild"
           " so nothing is lost. If the run ends like this, the harness ships the earlier"
           " version.]")
+    warn = await self.peak_check(agent, now)
     if passed:
       now = {p: m for p, m in now.items() if m.get("exists")}
       if await keep(agent.session, now):
         self.good, self.good_turn, self.warned_for = now, agent.turn_count, ""
         await agent.session.log(f"keeper: kept the deliverables that passed at turn {agent.turn_count}")
-    return ""
+    return warn
 
   async def at_exit(self, agent: Any, expected: list[str], checker_passed: bool) -> list[str]:
     """Puts the kept deliverables back if the current ones are missing, failing or poorer."""

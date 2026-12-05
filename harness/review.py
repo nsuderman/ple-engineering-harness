@@ -21,11 +21,14 @@ one calculation while whole required files were absent: the board says what is r
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
+import shlex
 from typing import Any
 
-from harness.config import BOARD_EVERY, BOARD_LOCK, DONE_PARTIAL_FRAC, FINISH_GRACE_TURNS, REVIEW_EVERY, REVIEW_MAX
+from harness.config import (BOARD_EVERY, BOARD_LOCK, CHECK_COVERAGE, CHECK_COVERAGE_MAX, DONE_PARTIAL_FRAC,
+                            FINISH_GRACE_TURNS, REVIEW_EVERY, REVIEW_MAX)
 from harness.llm import visible
 
 DIGEST_LIMIT = 22_000  # characters of digest sent to the reviewer
@@ -492,3 +495,83 @@ BUILD_LOCK_MESSAGE = (
     " deliverable exists on disk. Write the build script now from what you have already read, run it so"
     " each deliverable exists in a simple, complete form, then refine. Writing, editing and running"
     " scripts stay open.]")
+
+
+# ---- T-060: check coverage review ----
+# Overnight it18 (MEP routing): the model's check_deliverables.py tested box overlaps against racks,
+# columns, cooling units and PDUs and printed "no hard clashes", while the task's clearance-height and
+# headroom rules were never tested; the run spent 40 turns on polish with a gate failing underneath.
+# No reader could see this: the digest shows a script only as "script, N bytes".
+COVERAGE_SYSTEM = """You compare a task statement with a check script written to verify the deliverables.
+List each hard requirement the task states that the script does not test, or tests against a weaker
+limit than the task states: numeric limits, clearances, heights, separations, setbacks, spacings,
+counts, capacities, coverage rules, pass/fail gates, required fields or members.
+Be concrete: quote the task's words and its limit, and say what the script checks instead, if anything.
+Do not list prose quality, formatting or style. Do not suggest values, designs or solutions.
+
+Reply with at most 10 lines, most important first, each starting with "- ". If the script tests every
+hard requirement the task states, reply exactly: COVERED"""
+SCRIPT_LIMIT = 16_000  # characters of the check script sent to the reader
+
+
+def parse_coverage(text: str) -> list[str]:
+  body = (text or "").strip()
+  if not body or re.fullmatch(r"\W*COVERED\W*", body, re.I):
+    return []
+  return parse_gaps(body)
+
+
+def coverage_message(gaps: list[str], path: str, turn: int) -> str:
+  return (f"[CHECK COVERAGE — turn {turn}. A second reader compared the task statement with your check"
+          f" script {path} and found stated requirements it does not test:\n"
+          + "\n".join(f"- {g}" for g in gaps)
+          + "\nA check that passes while a stated requirement is untested can hide a failing gate."
+          " Add a test for each one to the check script (computed from the deliverables, not a"
+          " constant), run it, and fix what fails. If one is not a real requirement, say why in one"
+          " line and move on.]")
+
+
+class CheckCoverage:
+  """Per-run state: how many coverage reviews ran and which script version was last reviewed."""
+
+  def __init__(self) -> None:
+    self.count = 0
+    self.last_fp = ""
+
+  def due(self, res: dict[str, Any], passed_before: bool) -> bool:
+    """For a model-written checker: its first run, then the first pass after the script changed."""
+    if not CHECK_COVERAGE or self.count >= CHECK_COVERAGE_MAX:
+      return False
+    if not res.get("exists") or res.get("format_only") or not res.get("path"):
+      return False
+    return self.count == 0 or (bool(res.get("passed")) and not passed_before)
+
+  async def run(self, agent: Any, res: dict[str, Any]) -> str:
+    """One coverage call; returns the message for the model ("" if nothing to say)."""
+    path = str(res.get("path"))
+    try:
+      out = await agent.session.exec(f"head -c {SCRIPT_LIMIT} {shlex.quote(path)}", 30)
+    except Exception:  # pylint: disable=broad-except
+      return ""
+    script = out.get("output") or ""
+    if out.get("exit_code") or len(script.strip()) < 40:
+      return ""
+    fp = hashlib.sha1(script.encode("utf-8", "replace")).hexdigest()[:16]
+    if fp == self.last_fp:
+      return ""
+    self.count += 1
+    self.last_fp = fp
+    try:
+      txt = await agent.llm.call_worker(
+          agent.session, COVERAGE_SYSTEM,
+          "Task statement:\n" + (agent.session.instruction or "")[:24_000]
+          + f"\n\nCheck script {path}:\n" + script,
+          max_tokens=6000, finish_margin=agent.finish_margin,
+          audit_caller="review:coverage", audit_turn=agent.turn_count)
+    except Exception as exc:  # pylint: disable=broad-except
+      await agent.session.log(f"coverage: failed ({str(exc)[:160]})")
+      return ""
+    gaps = parse_coverage(visible(txt or ""))
+    await agent.telemetry.emit("check_coverage", turn=agent.turn_count, gaps=len(gaps),
+                               first=(gaps[0][:200] if gaps else ""))
+    return coverage_message(gaps, path, agent.turn_count) if gaps else ""

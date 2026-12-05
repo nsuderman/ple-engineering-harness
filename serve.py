@@ -237,6 +237,7 @@ class Agent:
     self.stopper = ProgressStop(TOKEN_CEILING, REBUILD_NUDGE_TURNS, STALE_STOP_NUDGES, INLINE_NUDGE_COUNT,
                                 REBUILD_LOCK_NUDGES)
     self.reviewer = review_mod.RequirementsReview()
+    self.done_rule = review_mod.DoneRule()
     self._deliv_fp = ""
     self._content_fp = ""      # what the deliverables say (auditor.deliverables_content_fingerprint)
     self._content_fp_of = ""   # the mtime fingerprint _content_fp was taken at
@@ -646,6 +647,7 @@ class Agent:
             review_msg = await self.reviewer.finish_gate(self, exp_now, fp_now)
             if review_msg:
               nudges = 0
+              self.done_rule.reset()  # the finish review found gaps: not done after all
               self.messages.append({"role": "user", "content": review_msg})
               continue
           accepted, feedback = await auditor.run_pre_finish_review(
@@ -851,7 +853,31 @@ class Agent:
       elif expected and self.reviewer.board_due(self.turn_count):
         board = await self.reviewer.board(self, expected)
         if board:
-          self.messages.append({"role": "user", "content": board})
+          done_msg = self.done_rule.after_board(
+              self.turn_count, self.reviewer.board_items, self._content_fp or self._deliv_fp,
+              self.checks_ok(missing_now))
+          if done_msg:
+            await self.telemetry.emit("done_signal", turn=self.turn_count,
+                                      items=len(self.reviewer.board_items))
+          self.messages.append({"role": "user", "content": board + ("\n" + done_msg if done_msg else "")})
+      if self.done_rule.stop_due(self.turn_count):
+        fp_now = self._content_fp or self._deliv_fp
+        if missing_now or fp_now != self.done_rule.done_fp:
+          # changed since the done board (or lost a file): score it again before stopping
+          board = await self.reviewer.board(self, expected) if expected and not missing_now else ""
+          self.done_rule.after_board(self.turn_count, self.reviewer.board_items if board else [],
+                                     fp_now, self.checks_ok(missing_now))
+          if board and not self.done_rule.done_turn:
+            self.messages.append({"role": "user", "content": board})
+        if self.done_rule.done_turn:
+          await self.session.log(f"stop: done (board all met since turn {self.done_rule.done_turn})")
+          await self.telemetry.emit(
+              "stop", reason="done", turn=self.turn_count, phase=self.current_phase,
+              wrote_count=len(self.wrote_files), turns_since_write=self.turns_since_write,
+              done_turn=self.done_rule.done_turn)
+          return await self.finish(
+              f"The progress board found every requirement met at turn {self.done_rule.done_turn}"
+              f" and the {self.done_rule.grace} turns for a last pass are over.")
       workflow_note = await self.workflow.sync_after_turn(
           self.session,
           self.project_dir,
@@ -1131,6 +1157,11 @@ class Agent:
       return (f"The latest independent audit found {self.last_audit_serious} critical/major"
               " problem(s) that are not yet confirmed fixed.")
     return ""
+
+  def checks_ok(self, missing_now: list[str]) -> bool:
+    """Every deliverable exists and neither the model's checker nor the format check fails."""
+    st = self.checker_state or {}
+    return not missing_now and (not st.get("exists") or bool(st.get("passed")))
 
   def stall_rescue(self, left: float | None, missing_now: list[str]) -> bool:
     """Keeps a stalled run going while a deliverable is missing and time is left.

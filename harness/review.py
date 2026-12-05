@@ -25,7 +25,7 @@ import json
 import re
 from typing import Any
 
-from harness.config import BOARD_EVERY, REVIEW_EVERY, REVIEW_MAX
+from harness.config import BOARD_EVERY, DONE_PARTIAL_FRAC, FINISH_GRACE_TURNS, REVIEW_EVERY, REVIEW_MAX
 from harness.llm import visible
 
 DIGEST_LIMIT = 22_000  # characters of digest sent to the reviewer
@@ -242,6 +242,7 @@ class RequirementsReview:
     self.finish_fps: set[str] = set()
     self.board_turn = 0
     self.board_count = 0
+    self.board_items: list[tuple[str, str]] = []
 
   def due(self, turn: int, fingerprint: str) -> bool:
     """After a build: the first one, or a changed one at least REVIEW_EVERY turns after the last review."""
@@ -281,6 +282,7 @@ class RequirementsReview:
     """One progress-board call; returns the message for the model ("" if none)."""
     self.board_turn = agent.turn_count
     self.board_count += 1
+    self.board_items = []
     d = await digest(agent.session, expected)
     if not d:
       return ""
@@ -297,6 +299,7 @@ class RequirementsReview:
     items, nxt = parse_board(visible(txt or ""))
     if not items:
       return ""
+    self.board_items = items
     met = sum(1 for st, _ in items if st == "MET")
     await agent.telemetry.emit("progress_board", turn=agent.turn_count, met=met, total=len(items),
                                partial=sum(1 for st, _ in items if st == "PARTIAL"), next=nxt[:300],
@@ -310,3 +313,47 @@ class RequirementsReview:
     self.finish_fps.add(fingerprint)
     gaps = await self.run(agent, expected, "finish", fingerprint)
     return message(gaps, agent.turn_count, closing=True) if gaps else ""
+
+
+def board_done(items: list[tuple[str, str]], partial_frac: float = DONE_PARTIAL_FRAC) -> bool:
+  """True when a board has no MISSING requirement and at most partial_frac of them PARTIAL."""
+  if not items or any(st == "MISSING" for st, _ in items):
+    return False
+  return sum(1 for st, _ in items if st == "PARTIAL") <= int(partial_frac * len(items))
+
+
+class DoneRule:
+  """T-053 finish when done: tells the model once, then ends the run after the grace turns."""
+
+  def __init__(self, grace: int = FINISH_GRACE_TURNS) -> None:
+    self.grace = grace
+    self.done_turn = 0
+    self.done_fp = ""
+    self.signals = 0
+
+  def reset(self) -> None:
+    self.done_turn, self.done_fp = 0, ""
+
+  def after_board(self, turn: int, items: list[tuple[str, str]], fingerprint: str,
+                  checks_ok: bool) -> str:
+    """After a board: the done message when it newly finds the work done ("" otherwise)."""
+    if not self.grace:
+      return ""
+    if not (checks_ok and fingerprint and board_done(items)):
+      self.reset()
+      return ""
+    if self.done_turn:
+      self.done_fp = fingerprint
+      return ""
+    self.done_turn, self.done_fp = turn, fingerprint
+    self.signals += 1
+    met = sum(1 for st, _ in items if st == "MET")
+    return (f"[DONE — turn {turn}: the progress board finds every requirement on disk ({met} of"
+            f" {len(items)} met, none missing) and the deliverables pass their checks. Finish now: reply"
+            " with your summary of the deliverables, with no tool call. If one item is still weak, you"
+            f" have {self.grace} turns for one last pass (fix it in the build script, rebuild once,"
+            f" re-run the checks); the run ends at turn {turn + self.grace} with the deliverables as"
+            " they are on disk then.]")
+
+  def stop_due(self, turn: int) -> bool:
+    return bool(self.done_turn) and turn - self.done_turn >= self.grace

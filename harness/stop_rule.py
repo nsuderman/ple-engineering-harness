@@ -9,7 +9,8 @@ neither cost nor progress.
 So under this rule:
   * the model decides when it is done (finishing still needs the checks to pass);
   * cost is bounded by tokens (prompt + completion, as the provider reports them), which mean
-    the same thing on every model;
+    the same thing on every model; reaching the ceiling gives one last turn to run the builder
+    before the stop (a stop mid-work otherwise ships whatever was built last);
   * progress is measured on the deliverables themselves: once they exist, a run that keeps
     working without rebuilding them is asked to rebuild them from its current results or finish,
     every REBUILD_NUDGE_TURNS turns without a rebuild. It is not stopped for that: a model that
@@ -51,6 +52,7 @@ class ProgressStop:
     self.last_nudge_turn = 0
     self.finish_gated_fp = ""
     self.token_warned = False
+    self.final_turn_at = 0
 
   def note_deliverables(self, turn: int, fingerprint: str) -> None:
     """Records the deliverables' fingerprint; a change counts as a rebuild."""
@@ -91,7 +93,13 @@ class ProgressStop:
     """Returns (action, message). action: "" | "note" | "stop_tokens" | "stop_stale"."""
     used = self.tokens(llm)
     if self.token_ceiling > 0 and used >= self.token_ceiling:
-      return "stop_tokens", f"Reached the token ceiling ({used / 1e6:.1f}M of {self.token_ceiling / 1e6:.0f}M)."
+      if self.final_turn_at:
+        return "stop_tokens", f"Reached the token ceiling ({used / 1e6:.1f}M of {self.token_ceiling / 1e6:.0f}M)."
+      self.final_turn_at = turn
+      return "note", (
+          f"[TOKEN CEILING REACHED — {used / 1e6:.1f}M tokens. This is your last turn: run your build"
+          " script now so the deliverables on disk hold your current results (one command), then"
+          " stop. The run ends after this turn.]")
     notes = []
     if self.token_ceiling > 0 and not self.token_warned and used >= 0.85 * self.token_ceiling:
       self.token_warned = True

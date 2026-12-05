@@ -311,6 +311,9 @@ REBUILD_LOCK_NUDGES = int(os.environ.get("REBUILD_LOCK_NUDGES", "2" if LEAN else
 REQ_REVIEW = os.environ.get("REQ_REVIEW", "1" if LEAN else "0") not in ("0", "", "false", "no")
 REVIEW_EVERY = int(os.environ.get("REVIEW_EVERY", "25") or 25)
 REVIEW_MAX = int(os.environ.get("REVIEW_MAX", "6") or 6)
+# T-052 progress board: every BOARD_EVERY turns (before the first build too) the reviewer scores the
+# deliverables on disk against each requirement and names the cheapest missing ones. 0 = off.
+BOARD_EVERY = int(os.environ.get("BOARD_EVERY", "10" if LEAN else "0") or 0)
 STOP_BACKSTOP_TURNS = HARD_MAX_TURNS or int(os.environ.get("STOP_BACKSTOP_TURNS", "400") or 400)
 # Local testing only: end the run after this many seconds (0 = use the task's real limit), so every
 # time-based rule (first draft, budget extension, finish margin, safety net) is exercised in a short

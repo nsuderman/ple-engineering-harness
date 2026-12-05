@@ -11,6 +11,11 @@ files do not have yet?" The answer goes to the model as its own message.
 When: the first time every deliverable exists; after a rebuild, at most every REVIEW_EVERY turns;
 and at the first finish on each build (a finish with gaps is refused once). At most REVIEW_MAX
 reviews per run. The reviewer sees only the task statement and the deliverables.
+
+Progress board (T-052): every BOARD_EVERY turns, before the first build too, the same reader scores
+the deliverables against every requirement (MET / PARTIAL / MISSING) and names the cheapest missing
+items. Generic nudges ("build now") were read and agreed with, yet a run spent 50 turns perfecting
+one calculation while whole required files were absent: the board says what is required and left.
 """
 
 from __future__ import annotations
@@ -20,7 +25,7 @@ import json
 import re
 from typing import Any
 
-from harness.config import REVIEW_EVERY, REVIEW_MAX
+from harness.config import BOARD_EVERY, REVIEW_EVERY, REVIEW_MAX
 from harness.llm import visible
 
 DIGEST_LIMIT = 22_000  # characters of digest sent to the reviewer
@@ -184,6 +189,49 @@ def message(gaps: list[str], turn: int, closing: bool) -> str:
           + (" Then finish." if closing else "") + "]")
 
 
+BOARD_SYSTEM = """You score engineering deliverables against the task statement they answer.
+You get the task statement and a digest of the deliverable files as they are on disk now (MISSING
+means the file does not exist yet).
+
+List every requirement the task states for the deliverables, one per line, each with its status:
+- MET: <requirement> (the digest shows it)
+- PARTIAL: <requirement> — <what is there and what is not>
+- MISSING: <requirement>
+A requirement is a required file or archive member, sheet, column, section, table, drawing layer,
+element type, or required content (a value set, comparison, recommendation, justification,
+requirement row with its source). Use the task's words; at most 25 lines; group many similar items.
+Then one line starting "NEXT:" naming the 2-4 missing or partial items that would complete the most
+requirements for the least work (whole missing files and members before refining values). Do not
+suggest values or answers."""
+
+
+def parse_board(text: str) -> tuple[list[tuple[str, str]], str]:
+  """(status, requirement) lines and the NEXT line from a board reply."""
+  items, nxt = [], ""
+  for ln in (text or "").splitlines():
+    t = ln.strip().lstrip("-* ").strip()
+    m = re.match(r"(MET|PARTIAL|MISSING)\s*[:\-]\s*(.+)", t, re.I)
+    if m:
+      items.append((m.group(1).upper(), m.group(2).strip()[:300]))
+    elif t.upper().startswith("NEXT:"):
+      nxt = t[5:].strip()[:500]
+  return items[:25], nxt
+
+
+def board_message(items: list[tuple[str, str]], nxt: str, turn: int) -> str:
+  met = sum(1 for s, _ in items if s == "MET")
+  part = sum(1 for s, _ in items if s == "PARTIAL")
+  order = {"MISSING": 0, "PARTIAL": 1, "MET": 2}
+  lines = [f"- {s}: {r}" for s, r in sorted(items, key=lambda x: order[x[0]])]
+  return (f"[PROGRESS BOARD — turn {turn}: {met} of {len(items)} requirements met"
+          + (f", {part} partial" if part else "") + ". A second reader scored the deliverables on disk"
+          " against the task statement:\n" + "\n".join(lines)
+          + (f"\nNEXT (most requirements for the least work): {nxt}" if nxt else "")
+          + "\nA requirement missing at the end scores nothing, however good the rest is: get every"
+          " item on disk in a simple, complete form first, then refine. Put it in the build script"
+          " and run it.]")
+
+
 class RequirementsReview:
   """Per-run state: when the last review ran and which builds were reviewed at a finish."""
 
@@ -192,6 +240,8 @@ class RequirementsReview:
     self.last_turn = 0
     self.last_fp = ""
     self.finish_fps: set[str] = set()
+    self.board_turn = 0
+    self.board_count = 0
 
   def due(self, turn: int, fingerprint: str) -> bool:
     """After a build: the first one, or a changed one at least REVIEW_EVERY turns after the last review."""
@@ -220,6 +270,38 @@ class RequirementsReview:
     await agent.telemetry.emit("req_review", turn=agent.turn_count, reason=reason, gaps=len(gaps),
                                first=(gaps[0][:200] if gaps else ""))
     return gaps
+
+  def board_due(self, turn: int) -> bool:
+    """Every BOARD_EVERY turns from turn BOARD_EVERY, not within 5 turns of a gap review."""
+    if not BOARD_EVERY or turn < BOARD_EVERY or turn - self.board_turn < BOARD_EVERY:
+      return False
+    return not (self.count and turn - self.last_turn < 5)
+
+  async def board(self, agent: Any, expected: list[str]) -> str:
+    """One progress-board call; returns the message for the model ("" if none)."""
+    self.board_turn = agent.turn_count
+    self.board_count += 1
+    d = await digest(agent.session, expected)
+    if not d:
+      return ""
+    try:
+      txt = await agent.llm.call_worker(
+          agent.session, BOARD_SYSTEM,
+          "Task statement:\n" + (agent.session.instruction or "")[:24_000]
+          + "\n\nDigest of the deliverables on disk:\n" + d,
+          max_tokens=6000, finish_margin=agent.finish_margin,
+          audit_caller="review:board", audit_turn=agent.turn_count)
+    except Exception as exc:  # pylint: disable=broad-except
+      await agent.session.log(f"board: failed ({str(exc)[:160]})")
+      return ""
+    items, nxt = parse_board(visible(txt or ""))
+    if not items:
+      return ""
+    met = sum(1 for st, _ in items if st == "MET")
+    await agent.telemetry.emit("progress_board", turn=agent.turn_count, met=met, total=len(items),
+                               partial=sum(1 for st, _ in items if st == "PARTIAL"), next=nxt[:300],
+                               items=[[st, r[:160]] for st, r in items])
+    return board_message(items, nxt, agent.turn_count)
 
   async def finish_gate(self, agent: Any, expected: list[str], fingerprint: str) -> str:
     """At a finish: review once per build; returns the refusal message if gaps were found."""

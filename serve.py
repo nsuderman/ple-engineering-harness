@@ -848,6 +848,10 @@ class Agent:
         if gaps:  # its own message, like the stop rule's requests
           self.messages.append({"role": "user",
                                 "content": review_mod.message(gaps, self.turn_count, closing=False)})
+      elif expected and self.reviewer.board_due(self.turn_count):
+        board = await self.reviewer.board(self, expected)
+        if board:
+          self.messages.append({"role": "user", "content": board})
       workflow_note = await self.workflow.sync_after_turn(
           self.session,
           self.project_dir,

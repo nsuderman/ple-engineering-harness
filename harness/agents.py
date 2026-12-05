@@ -77,8 +77,10 @@ status, clause heading and page, so every citation names document + clause. Neve
 Rules that hold throughout:
 - Get the complete deliverable package onto disk early and keep it complete; improve it in place. A run that stops at any \
 moment must leave gradable files.
-- `check_deliverables.py` (write it early) is your format test. The harness runs it after every deliverable change and \
-shows you the result; you cannot finish while it fails.
+- `check_deliverables.py` (write it early) is your test of the format and of every hard requirement the task states \
+(pass/fail gates, limits, clearances, coverage, counts), each measured from the deliverables with the task's own \
+thresholds. A valid file that misses a stated requirement still scores 0. The harness runs it after every \
+deliverable change and shows you the result; you cannot finish while it fails.
 - Run every script right after you write or edit it. No placeholders, `import random` or silent `except:` fallbacks.
 - Call `load_skill` for a step or format checklist (`fmt_dxf_ezdxf`, `fmt_excel_openpyxl`, `fmt_csv_md_zip`, `fmt_ifc_ifcopenshell`).
 - You have about {minutes} minutes in total. The current step, time left and checker status appear after tool outputs.
@@ -109,7 +111,9 @@ WORKFLOW_LEAN = """How to work:
 1. Read the task statement and the documents it names (`clause_search`, the full text); note every deliverable, its \
 format and path, and the hard limits.
 2. Early, write `<project_dir>/check_deliverables.py`: it checks the schema the task specifies (file names, archive \
-members, sheets, columns, layers, sections, minimum rows) and exits non-zero with one FAIL line per problem.
+members, sheets, columns, layers, sections, minimum rows) and every hard requirement the task states that can be \
+measured from the deliverables (gates, limits, clearances, coverage, counts; the task's own thresholds), and exits \
+non-zero with one FAIL line per problem. Extend it as you learn the requirements; keep it under a minute.
 3. Write one build script that writes every deliverable in its final format at its required path, run it, and fix \
 it until the checker passes. Improve it in place; do not start over. Explore inline as much as you like (look at a \
 value, test a call, skim a table), but compute every number that goes into a deliverable in saved scripts the \

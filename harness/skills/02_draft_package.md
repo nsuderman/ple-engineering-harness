@@ -5,7 +5,8 @@ still preliminary. A complete package with estimated values scores. A perfect ca
 package scores zero.
 
 ## Exit artifact
-Every expected deliverable exists, parses, and passes `check_deliverables.py` on format.
+Every expected deliverable exists, parses, and passes the format checks in `check_deliverables.py`.
+Its hard-requirement checks may still fail on preliminary values; the next steps fix those.
 
 ## How
 1. Write `<project_dir>/build_deliverables.py`, which reads `<project_dir>/results.json` (create a first

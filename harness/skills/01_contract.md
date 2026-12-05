@@ -26,8 +26,11 @@ deliverable schema into an executable checker. Do not solve anything yet.
 2. `<project_dir>/check_deliverables.py`: a checker written from the deliverable schema in the task
    (not from your own design). It must check every expected file exists and parses, archive member
    names, sheet names, column headers, DXF layers / row tags / keys, required sections, minimum row
-   counts, numbers stored as numbers and not text. Print one `FAIL: ...` line per problem and exit 1, or print
-   `PASS` and exit 0. Standard library plus installed packages only. Keep it fast (seconds). The harness
+   counts, numbers stored as numbers and not text. It must also test every hard requirement the task
+   states that can be measured from the deliverables (pass/fail gates, limits, clearances, coverage,
+   counts), computed from the files with the task's own thresholds: a valid file that misses a stated
+   requirement still scores 0. Print one `FAIL: ...` line per problem and exit 1, or print
+   `PASS` and exit 0. Standard library plus installed packages only. Keep it under a minute. The harness
    runs it automatically after every deliverable change and will not let you finish while it fails.
 3. `/tmp/_ple_vault/REQUIREMENTS.csv`: the requirements log, with header
    `doc_id,clause,requirement,value,units,status,notes` (status = governing | superseded | conflict | info).

@@ -387,7 +387,6 @@ class Guardrails:
       path_resolver: Any,
       last_written_hashes: dict[str, tuple[str, bool]] | None = None,
       scratch_scripts_written: int = 0,
-      rebuild_lock: bool = False,
   ) -> tuple[bool, str | None, str | None]:
     """The single tool-blocking policy of the harness.
 
@@ -399,8 +398,6 @@ class Guardrails:
     2. Anti-loop guards: identical rewrite without running, the same call three times.
     3. run_auditor needs deliverables on disk.
     4. A shell `rm` of code or prose the agent wrote is refused once (send it again to confirm).
-    `rebuild_lock` (progress stop rule) pauses the same exploration until the deliverables are
-    rebuilt; unlike the focus lock, writing a file does not lift it.
     The workflow engine never blocks; there is no scratch-script lock.
     """
     del turn_count, max_turns, scratch_scripts_written
@@ -419,7 +416,7 @@ class Guardrails:
           "auditor_missing_deliverables",
       )
 
-    if gate_read_only or rebuild_lock:
+    if gate_read_only:
       allowed = name in ("write_file", "write_docx", "edit_file", "vault_tag", "load_skill",
                          "run_auditor", "clause_search")
       if name in ("read_file", "view_image") and isinstance(args, dict):
@@ -428,17 +425,6 @@ class Guardrails:
       elif name == "bash":
         cmd = str((args or {}).get("command") or "")
         allowed = bool(_GATE_ALLOW_BASH_RE.search(cmd)) or bool(LEAN and _GATE_ALLOW_INLINE_RE.search(cmd))
-      if not allowed and rebuild_lock and not gate_read_only:
-        return (
-            False,
-            f"BLOCKED (rebuild first): `{name}` is reading, and reading is paused until the"
-            " deliverables are rebuilt from your current results (the rebuild requests went"
-            " unanswered). Put what you have worked out into the build scripts and run the builder;"
-            " the pause lifts as soon as the deliverables change. Allowed now: write_file /"
-            " edit_file, bash that runs a script or writes files, clause_search, reading your own"
-            " files and /tmp/_ple_vault ledgers.",
-            "rebuild_lock",
-        )
       if not allowed:
         missing_txt = (f" Missing: {', '.join(missing_now)}." if missing_now else "")
         return (

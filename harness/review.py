@@ -41,29 +41,61 @@ def clip(s, n=PER):
 def text_part(t):
     heads = [l.strip()[:90] for l in t.splitlines() if l.lstrip().startswith("#")][:40]
     return f"{len(t)} chars" + (f"; headings: {' | '.join(heads)}" if heads else "") + "\n" + clip(t, 1500)
+XLSX_PER = 7000
+def _sheet_files(z, names):
+    # T-059: (title, member) in workbook order, through the workbook rels (text sort put sheet10 before sheet2)
+    sheets = sorted((m for m in names if m.startswith("xl/worksheets/sheet") and m.endswith(".xml")),
+                    key=lambda m: (len(m), m))
+    if "xl/workbook.xml" not in names:
+        return [(m.rsplit("/", 1)[-1], m) for m in sheets]
+    wb = z.read("xl/workbook.xml").decode("utf-8", "replace")
+    decl = re.findall(r"<sheet\b([^>]*)/?>", wb)
+    rels = {}
+    if "xl/_rels/workbook.xml.rels" in names:
+        rx = z.read("xl/_rels/workbook.xml.rels").decode("utf-8", "replace")
+        for a in re.findall(r"<Relationship\b([^>]*)/?>", rx):
+            i = re.search(r'\bId="([^"]+)"', a); t = re.search(r'\bTarget="([^"]+)"', a)
+            if i and t:
+                tg = t.group(1).lstrip("/")
+                rels[i.group(1)] = tg if tg.startswith("xl/") else "xl/" + tg
+    out = []
+    for k, a in enumerate(decl):
+        nm = re.search(r'\bname="([^"]*)"', a); rid = re.search(r'\br:id="([^"]+)"', a) or re.search(r'\bid="([^"]+)"', a)
+        m = rels.get(rid.group(1)) if rid else None
+        if not m or m not in names:
+            m = sheets[k] if k < len(sheets) else None
+        if m:
+            out.append(((nm.group(1) if nm else m), m))
+    return out or [(m.rsplit("/", 1)[-1], m) for m in sheets]
 def xlsx_part(raw):
     z = zipfile.ZipFile(io.BytesIO(raw)); names = z.namelist()
     shared = []
     if "xl/sharedStrings.xml" in names:
         x = z.read("xl/sharedStrings.xml").decode("utf-8", "replace")
         shared = [re.sub(r"<[^>]+>", "", si) for si in re.findall(r"<si>(.*?)</si>", x, re.S)]
-    titles = re.findall(r'<sheet [^>]*name="([^"]+)"', z.read("xl/workbook.xml").decode("utf-8", "replace")) if "xl/workbook.xml" in names else []
-    sheets = sorted(m for m in names if m.startswith("xl/worksheets/sheet") and m.endswith(".xml"))
-    out = []
-    for i, m in enumerate(sheets[:12]):
+    listing, detail = [], []
+    sheets = _sheet_files(z, names)
+    for title, m in sheets[:40]:
         x = z.read(m).decode("utf-8", "replace"); rows = re.findall(r"<row[^>]*>(.*?)</row>", x, re.S)
+        nf = len(re.findall(r"<f[ >]", x)) + len(re.findall(r"<f/>", x))
+        listing.append(f"{title} ({len(rows)} rows" + (f", {nf} formula cells" if nf else ", no formulas") + ")")
         shown = []
-        for r in rows[:4]:
+        for r in rows[:3]:
             vals = []
-            for c in re.findall(r"<c([^>]*)>(.*?)</c>", r, re.S)[:12]:
+            for c in re.findall(r"<c([^>]*)>(.*?)</c>", r, re.S)[:14]:
                 v = re.search(r"<v>(.*?)</v>", c[1], re.S); t = re.search(r"<t[^>]*>(.*?)</t>", c[1], re.S)
                 val = (t.group(1) if t else v.group(1) if v else "")
                 if 't="s"' in c[0] and val.isdigit() and int(val) < len(shared):
                     val = shared[int(val)]
-                vals.append(val[:40])
+                f = re.search(r"<f[^>]*>(.*?)</f>", c[1], re.S)
+                vals.append(val[:30] + (f" [={f.group(1)[:30]}]" if f else ""))
             shown.append(" | ".join(vals))
-        out.append(f"sheet {titles[i] if i < len(titles) else m}: {len(rows)} rows\n  " + "\n  ".join(shown))
-    return "\n".join(out)
+        detail.append(f"sheet {title}: {len(rows)} rows\n  " + "\n  ".join(shown))
+    # the full sheet list comes first, so a clipped digest still names every sheet
+    head = f"{len(sheets)} sheets: " + "; ".join(listing) + (" ...more sheets" if len(sheets) > 40 else "")
+    return head + "\n" + "\n".join(detail)
+def clip_part(name, s):
+    return clip(s, XLSX_PER if name.lower().endswith((".xlsx", ".xlsm")) else PER)
 def dxf_part(t):
     lines = t.splitlines(); pairs = list(zip(lines[0::2], lines[1::2]))
     ents, layers, texts, in_ent = Counter(), Counter(), [], False
@@ -124,11 +156,11 @@ for p in paths:
                 z = zipfile.ZipFile(io.BytesIO(raw)); ms = [m for m in z.infolist() if not m.filename.endswith("/")]
                 out.append(f"## {f} (zip, {len(ms)} members: " + ", ".join(f"{m.filename} {m.file_size}B" for m in ms[:40]) + ")")
                 for m in ms[:25]:
-                    out.append(f"### member {m.filename}\n" + clip(part(m.filename, z.read(m.filename))))
+                    out.append(f"### member {m.filename}\n" + clip_part(m.filename, part(m.filename, z.read(m.filename))))
             except Exception as e:
                 out.append(f"## {f}\nnot a readable zip: {str(e)[:120]}")
         else:
-            out.append(f"## {f}\n" + clip(part(f, raw)))
+            out.append(f"## {f}\n" + clip_part(f, part(f, raw)))
 print("DIGEST:" + "\n".join(out))
 '''
 

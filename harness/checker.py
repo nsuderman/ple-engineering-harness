@@ -18,10 +18,14 @@ can pass a model that any IFC reader rejects; this makes that a failure the mode
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
+import os
 import posixpath
 import shlex
+import sys
+import tempfile
 from typing import Any
 
 CHECKER_NAME = "check_deliverables.py"
@@ -158,11 +162,12 @@ def stub_problems(name, raw):
         return [f"short ({len(text)} characters) and contains {m.group(0)!r}: it looks like a placeholder;"
                 " it is graded on its content"]
     return []
+NO_IFC = "__NO_IFCOPENSHELL__"  # this Python cannot check IFC: the harness checks the file on its side
 def ifc_problems(path):
     try:
         import ifcopenshell, ifcopenshell.validate
     except Exception:
-        return []
+        return [NO_IFC]
     try:
         f = ifcopenshell.open(path)
     except Exception as e:
@@ -178,7 +183,7 @@ def ifc_problems(path):
             return [f"schema validation crashed: {e}"[:300]]
     errs = [s for s in log.statements if s.get("level", "error") == "error"]
     if not errs:
-        return []
+        return ifc_geometry_problems(f)
     kinds = Counter((str(s.get("message", "")).splitlines() or [""])[0][:80] + " | " + str(s.get("attribute", ""))[:80]
                     for s in errs)
     out = [f"{len(errs)} {f.schema} schema violations (ifcopenshell.validate)"]
@@ -186,6 +191,55 @@ def ifc_problems(path):
         ex = next((s for s in errs if (str(s.get("message", "")).splitlines() or [""])[0][:80] + " | "
                    + str(s.get("attribute", ""))[:80] == k), {})
         out.append(f"{n}x {k} e.g. {str(ex.get('instance', ''))[:160]}")
+    return out + ifc_geometry_problems(f)
+# T-056: a model can pass schema validation and still have shapes no IFC reader can build (overnight
+# it13: every IfcExtrudedAreaSolid profile's IfcIndexedPolyCurve indexed a 6th point of a 5-point list,
+# so no product had geometry). Build each product's shape the way a viewer would, and name the defects
+# that commonly cause a failure.
+GEOM_BUDGET_SEC = 40
+GEOM_MAX_PRODUCTS = 400
+def ifc_geometry_problems(f):
+    try:
+        import time, ifcopenshell, ifcopenshell.geom
+    except Exception:
+        return []
+    out = []
+    for c in f.by_type("IfcIndexedPolyCurve"):
+        try:
+            n = len(c.Points.CoordList)
+            idx = [i for seg in (c.Segments or ()) for i in seg.wrappedValue]
+        except Exception:
+            continue
+        bad = [i for i in idx if not 1 <= i <= n]
+        if bad:
+            out.append(f"#{c.id()} IfcIndexedPolyCurve: segment index {bad[0]} is outside its point list (1..{n});"
+                       " every index must name one of the points (repeat point 1 to close a loop, do not add one)")
+            break
+    for solid in f.by_type("IfcSolidModel"):
+        try:
+            if not f.get_inverse(solid):
+                out.append(f"#{solid.id()} {solid.is_a()} is not used by any shape representation: no product shows it")
+                break
+        except Exception:
+            break
+    try:
+        settings = ifcopenshell.geom.settings()
+    except Exception:
+        return out
+    prods = [p for p in f.by_type("IfcProduct") if getattr(p, "Representation", None)][:GEOM_MAX_PRODUCTS]
+    t0, failed, first = time.time(), 0, ""
+    for p in prods:
+        if time.time() - t0 > GEOM_BUDGET_SEC:
+            break
+        try:
+            ifcopenshell.geom.create_shape(settings, p)
+        except Exception as e:
+            failed += 1
+            if not first:
+                first = f"#{p.id()} {p.is_a()} '{(p.Name or '')[:40]}': {str(e).splitlines()[0][:120]}"
+    if failed:
+        out.insert(0, f"{failed} of {len(prods)} products with a shape representation have geometry an IFC reader"
+                      f" cannot build (ifcopenshell.geom), e.g. {first}")
     return out
 def check(name, data_or_path):
     n = name.lower()
@@ -245,6 +299,7 @@ for f in files:
 print("FMT:" + json.dumps(out))
 '''
 FORMAT_TIMEOUT_SEC = 120
+NO_IFC_MARK = "__NO_IFCOPENSHELL__"
 
 
 async def format_problems(session: Any, expected: list[str]) -> dict[str, list[str]]:
@@ -265,8 +320,58 @@ async def format_problems(session: Any, expected: list[str]) -> dict[str, list[s
         found = json.loads(line[4:])
       except ValueError:
         return {}
-      return {p: [str(x) for x in v] for p, v in found.items() if isinstance(v, list) and v}
+      found = {p: [str(x) for x in v] for p, v in found.items() if isinstance(v, list) and v}
+      return await _check_ifc_here(session, found)
   return {}
+
+
+LOCAL_IFC_MAX_BYTES = 25_000_000
+
+
+async def _check_ifc_here(session: Any, found: dict[str, list[str]]) -> dict[str, list[str]]:
+  """T-056: files whose IFC the task container could not check (no ifcopenshell there; overnight it13's
+  container had none, so its unbuildable model never saw a format check) are copied out and checked
+  with the harness's own Python, which has it. A marker that stays (none here either) is dropped."""
+  out: dict[str, list[str]] = {}
+  for path, probs in found.items():
+    if not any(NO_IFC_MARK in x for x in probs):
+      out[path] = probs
+      continue
+    rest = [x for x in probs if NO_IFC_MARK not in x]
+    local = await _local_format(session, path)
+    merged = rest + [x for x in local if NO_IFC_MARK not in x and x not in rest]
+    if merged:
+      out[path] = merged[:6]
+  return out
+
+
+async def _local_format(session: Any, path: str) -> list[str]:
+  try:
+    res = await session.exec(
+        f"[ $(stat -c %s {shlex.quote(path)}) -le {LOCAL_IFC_MAX_BYTES} ] && base64 -w0 {shlex.quote(path)}", 60)
+    data = base64.b64decode((res.get("output") or "").strip() or b"", validate=False)
+  except Exception:  # pylint: disable=broad-except
+    return []
+  if not data:
+    return []
+  with tempfile.TemporaryDirectory(prefix="ple-fmt-") as tmp:
+    local = os.path.join(tmp, os.path.basename(path) or "deliverable")
+    with open(local, "wb") as fh:
+      fh.write(data)
+    try:
+      proc = await asyncio.create_subprocess_exec(
+          sys.executable, "-c", _FORMAT_PY, json.dumps([local]),
+          stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+      stdout, _ = await asyncio.wait_for(proc.communicate(), FORMAT_TIMEOUT_SEC)
+    except Exception:  # pylint: disable=broad-except
+      return []
+    for line in reversed(stdout.decode("utf-8", "replace").splitlines()):
+      if line.startswith("FMT:"):
+        try:
+          return [str(x) for x in (json.loads(line[4:]).get(local) or [])]
+        except (ValueError, AttributeError):
+          return []
+  return []
 
 
 def apply_format_problems(res: dict[str, Any], problems: dict[str, list[str]]) -> dict[str, Any]:

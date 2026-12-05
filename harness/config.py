@@ -301,6 +301,10 @@ TOKEN_CEILING = int(os.environ.get("TOKEN_CEILING", "12000000") or 0)
 REBUILD_NUDGE_TURNS = int(os.environ.get("REBUILD_NUDGE_TURNS", "20") or 20)
 STALE_STOP_NUDGES = int(os.environ.get("STALE_STOP_NUDGES", "0") or 0)
 INLINE_NUDGE_COUNT = int(os.environ.get("INLINE_NUDGE_COUNT", "6") or 0)
+# After this many ignored rebuild requests, reading-only tools pause until the deliverables are
+# rebuilt (writing, editing and running scripts stay open). 0 = never. Overnight iteration 1: Qwen
+# ignored 4 requests over 130 turns on heat and 2 on MEP, ending on its first skeleton package.
+REBUILD_LOCK_NUDGES = int(os.environ.get("REBUILD_LOCK_NUDGES", "2") or 0)
 STOP_BACKSTOP_TURNS = HARD_MAX_TURNS or int(os.environ.get("STOP_BACKSTOP_TURNS", "400") or 400)
 # Local testing only: end the run after this many seconds (0 = use the task's real limit), so every
 # time-based rule (first draft, budget extension, finish margin, safety net) is exercised in a short

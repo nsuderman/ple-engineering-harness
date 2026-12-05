@@ -77,6 +77,7 @@ from harness.config import (
     REBUILD_NUDGE_TURNS,
     STALE_STOP_NUDGES,
     INLINE_NUDGE_COUNT,
+    REBUILD_LOCK_NUDGES,
     STOP_BACKSTOP_TURNS,
     STOP_RULE,
     TOKEN_CEILING,
@@ -210,7 +211,8 @@ class Agent:
     self.lean_build_nudged_at: int = 0
     # Time-based run length (see config: HARD_MAX_TURNS / TURN_EXTENSION).
     self.turn_budget: int = STOP_BACKSTOP_TURNS if PROGRESS_STOP else MAX_TURNS
-    self.stopper = ProgressStop(TOKEN_CEILING, REBUILD_NUDGE_TURNS, STALE_STOP_NUDGES, INLINE_NUDGE_COUNT)
+    self.stopper = ProgressStop(TOKEN_CEILING, REBUILD_NUDGE_TURNS, STALE_STOP_NUDGES, INLINE_NUDGE_COUNT,
+                                REBUILD_LOCK_NUDGES)
     self.budget_extensions: int = 0
     self.run_start_left: float | None = None
     self.first_draft_notices: int = 0
@@ -696,7 +698,10 @@ class Agent:
             " values. Read further only for a specific gap, after they all exist.]")
       if expected and not missing_now:
         deliv_fp = await auditor.deliverables_fingerprint(self.session, expected)
+        was_locked = self.stopper.locked
         self.stopper.note_deliverables(self.turn_count, deliv_fp)
+        if was_locked and not self.stopper.locked:
+          await self.telemetry.emit("rebuild_unlock", turn=self.turn_count)
         deliv_changed = bool(deliv_fp) and (
             deliv_fp != self._last_inspected_deliv_fp
         )
@@ -771,7 +776,8 @@ class Agent:
         if action == "note":
           if "REBUILD OR FINISH" in msg:
             await self.telemetry.emit("rebuild_nudge", turn=self.turn_count,
-                                      built_turn=self.stopper.built_turn, nudge=self.stopper.nudges)
+                                      built_turn=self.stopper.built_turn, nudge=self.stopper.nudges,
+                                      locked=self.stopper.locked)
           if "SAVE YOUR CALCULATIONS" in msg:
             await self.telemetry.emit("inline_nudge", turn=self.turn_count,
                                       inline=self.stopper.inline_since_build)
@@ -1328,6 +1334,7 @@ class Agent:
           path_resolver=self.path,
           last_written_hashes=self._last_written_hashes,
           scratch_scripts_written=self.scratch_scripts_written,
+          rebuild_lock=bool(PROGRESS_STOP and self.stopper.locked),
       )
       if not allowed and block_msg:
         self.blocked_count += 1

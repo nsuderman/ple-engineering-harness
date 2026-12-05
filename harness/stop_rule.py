@@ -23,6 +23,9 @@ So under this rule:
     the ones that feed the deliverables into the build scripts and re-run the builder. Flash did
     22 such calculations without ever rebuilding its skeleton package: the results lived only in
     the conversation, were exposed to compaction, and never reached the deliverables;
+  * after REBUILD_LOCK_NUDGES ignored rebuild requests, reading-only tools pause until the
+    deliverables change (writing, editing and running scripts stay open): requests alone were
+    ignored for 100+ turns by Qwen (overnight iteration 1) and by Flash (Iteration 15);
   * the task's time limit and a far-off turn backstop remain, for safety only.
 """
 
@@ -39,8 +42,9 @@ class ProgressStop:
   """Per-run state for the progress rule."""
 
   def __init__(self, token_ceiling: int, rebuild_nudge_turns: int, stale_stop_nudges: int = 0,
-               inline_nudge_count: int = 6) -> None:
+               inline_nudge_count: int = 6, rebuild_lock_nudges: int = 0) -> None:
     self.token_ceiling = token_ceiling
+    self.rebuild_lock_nudges = rebuild_lock_nudges
     self.inline_nudge_count = inline_nudge_count
     self.inline_since_build = 0
     self.inline_nudged_at = 0
@@ -71,6 +75,11 @@ class ProgressStop:
     """Counts one-off inline calculation commands run since the package was last built."""
     if self.built_fp and count > 0:
       self.inline_since_build += count
+
+  @property
+  def locked(self) -> bool:
+    """True while reading-only tools are paused for a rebuild (lifted by the next rebuild)."""
+    return bool(self.rebuild_lock_nudges and self.built_fp and self.nudges >= self.rebuild_lock_nudges)
 
   def stale_for(self, turn: int) -> int:
     return turn - self.built_turn if self.built_fp else 0
@@ -136,6 +145,8 @@ class ProgressStop:
         " a table, a drawing or a conclusion in them, rebuild them now from your current results"
         " (one script that writes every deliverable), re-run the checks, then finish. If they are"
         " already final, " + ("reply again to finish." if closing else "finish now with your summary.")
+        + (" Until the deliverables are rebuilt, reading-only tools are paused: writing and editing"
+           " files and running scripts stay open." if self.locked and not closing else "")
         + "]")
 
   def finish_gate(self, turn: int) -> str:

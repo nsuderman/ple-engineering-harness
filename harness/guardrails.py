@@ -7,6 +7,7 @@ import collections
 import fnmatch
 import hashlib
 import json
+import os
 import posixpath
 import re
 from typing import Any
@@ -79,6 +80,9 @@ _GATE_ALLOW_BASH_RE = re.compile(
 # Lean mode: under the focus lock, inline code (python -c / python - <<EOF) also counts as running
 # a script. Lean v2 on MEP spent turns writing throwaway probe files only to lift the lock while it
 # learned a library's API; reading sources (cat/grep/head) is still paused.
+SHRINK_MIN_CHARS = 1500
+SHRINK_RATIO = 0.5
+
 _GATE_ALLOW_INLINE_RE = re.compile(r"\bpython\d*\s+(?:-c\b|-\s*<<)", re.I)
 
 # The harness's own telemetry, written beside the vault. It holds only the model's earlier calls, but
@@ -134,6 +138,7 @@ class Guardrails:
   """Encapsulates deliverable discovery, phase inference, and pre/post-turn hooks."""
 
   def __init__(self) -> None:
+    self._shrink_confirmed: set[tuple[str, str]] = set()
     self._baseline: dict[str, Any] = {}
     self._delete_confirm = ""
     self._edits: collections.deque[tuple[str, str]] = collections.deque(maxlen=TOGGLE_WINDOW)
@@ -396,6 +401,7 @@ class Guardrails:
       path_resolver: Any,
       last_written_hashes: dict[str, tuple[str, bool]] | None = None,
       scratch_scripts_written: int = 0,
+      written_sizes: dict[str, int] | None = None,
   ) -> tuple[bool, str | None, str | None]:
     """The single tool-blocking policy of the harness.
 
@@ -411,6 +417,10 @@ class Guardrails:
        inline code (re-extracting in python - <<EOF is exactly the loop it stops).
     3. run_auditor needs deliverables on disk.
     4. A shell `rm` of code or prose the agent wrote is refused once (send it again to confirm).
+    5. A write_file that shrinks a file the agent wrote (SHRINK_MIN_CHARS or more) to under
+       SHRINK_RATIO of its size is refused once (send it again to confirm): a builder overwritten
+       by a stub or an inspection script loses the build (Flash, rebuild-locked, replaced a
+       5,096-character builder with a 558-character directory lister).
     The workflow engine never blocks; there is no scratch-script lock.
     """
     del turn_count, max_turns, scratch_scripts_written
@@ -446,6 +456,23 @@ class Guardrails:
             " rebuilding the deliverables does.",
             "rebuild_lock",
         )
+
+    if name == "write_file" and written_sizes and isinstance(args, dict) and not args.get("append"):
+      wpath = path_resolver(str(args.get("path", "")))
+      old_n, new_c = written_sizes.get(wpath, 0), str(args.get("content") or "")
+      if old_n >= SHRINK_MIN_CHARS and len(new_c) < SHRINK_RATIO * old_n:
+        key = (wpath, hashlib.sha1(new_c.encode("utf-8", "replace")).hexdigest()[:12])
+        if key not in self._shrink_confirmed:
+          self._shrink_confirmed.add(key)
+          return (
+              False,
+              f"BLOCKED (shrinking rewrite): this replaces your {old_n:,}-character"
+              f" {os.path.basename(wpath)} with {len(new_c):,} characters. If it is a builder, the"
+              " build it does is lost. To inspect inputs or try something, write a separate script;"
+              " to extend the builder, use edit_file. If you do mean to replace it, send the same"
+              " write again.",
+              "shrinking_rewrite",
+          )
 
     if gate_read_only:
       allowed = name in ("write_file", "write_docx", "edit_file", "vault_tag", "load_skill",

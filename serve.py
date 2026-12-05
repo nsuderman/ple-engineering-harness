@@ -186,6 +186,8 @@ class Agent:
         collections.deque(maxlen=16)
     )
     self.gate_read_only: bool = False
+    self._written_sizes: dict[str, int] = {}  # write_file sizes, for the shrinking-rewrite guard
+    self._relock_note = ""
     self._wrote_this_turn: bool = False
     self.blocked_count: int = 0
     self.current_phase: str = "init"
@@ -779,6 +781,9 @@ class Agent:
       checker_note = await self.maybe_run_checker(expected)
       if checker_note:
         self.messages[-1]["content"] += f"\n{checker_note}"
+      if self._relock_note:
+        self.messages[-1]["content"] += f"\n{self._relock_note}"
+        self._relock_note = ""
       if PROGRESS_STOP:
         self.stopper.count_inline(list(reply.calls.values()))
         action, msg = self.stopper.after_turn(self.turn_count, self.llm,
@@ -962,6 +967,12 @@ class Agent:
       res = checker_mod.apply_format_problems(res, fmt)
       await self.telemetry.emit("format_check", turn=self.turn_count, files=len(fmt),
                                 first=next(iter(fmt.values()))[0][:200])
+      if PROGRESS_STOP and self.stopper.relock(self._deliv_fp):
+        await self.telemetry.emit("rebuild_relock", turn=self.turn_count)
+        self._relock_note = (
+            "[REBUILD LOCK STAYS ON — the rebuild that changed the deliverables added placeholder or"
+            " malformed content (see the format check). A rebuild from your real results, with every"
+            " file complete, lifts the lock.]")
     prev = self.checker_state
     self.checker_state = res
     if not res.get("exists"):
@@ -1360,6 +1371,7 @@ class Agent:
           path_resolver=self.path,
           last_written_hashes=self._last_written_hashes,
           scratch_scripts_written=self.scratch_scripts_written,
+          written_sizes=self._written_sizes,
       )
       if not allowed and block_msg:
         self.blocked_count += 1
@@ -1434,6 +1446,8 @@ class Agent:
         )):
           written_path = self.path(str(args["path"]))
           self.wrote_files.add(written_path)
+          if name == "write_file" and not args.get("append"):
+            self._written_sizes[written_path] = len(str(args.get("content") or ""))
           self.workers_called_since_action = False
           self.verified_since_last_write = False
           if is_scratch_extract_file(written_path):

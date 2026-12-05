@@ -20,7 +20,9 @@ So under this rule:
   * after REBUILD_LOCK_NUDGES unanswered requests, the rebuild lock pauses reading sources until
     the deliverables change on disk (rebuild_locked; enforced by the guardrails). A side file does
     not lift it: a model under the focus lock wrote one ("which also lifts the lock") and went back
-    to re-reading documents for 80 more turns with a turn-17 package on disk;
+    to re-reading documents for 80 more turns with a turn-17 package on disk. A rebuild that adds
+    placeholder or malformed content puts the lock back (relock): Flash, locked, turned its builder
+    into a script that appended marker.txt ("updated") to submission.zip just to change it;
   * a finish while the deliverables are that stale is refused once, with the same request;
   * calculations done in one-off inline commands (python -c, python - <<EOF) after the package
     exists are counted; every INLINE_NUDGE_COUNT of them without a rebuild bring a request to move
@@ -58,12 +60,25 @@ class ProgressStop:
     self.finish_gated_fp = ""
     self.token_warned = False
     self.final_turn_at = 0
+    self._lift = None  # (built_turn, nudges, last_nudge_turn) before a rebuild that lifted the lock
 
   def note_deliverables(self, turn: int, fingerprint: str) -> None:
     """Records the deliverables' fingerprint; a change counts as a rebuild."""
     if fingerprint and fingerprint != self.built_fp:
+      self._lift = ((self.built_turn, self.nudges, self.last_nudge_turn)
+                    if self.rebuild_locked() else None)
       self.built_fp, self.built_turn, self.nudges, self.last_nudge_turn = fingerprint, turn, 0, 0
       self.inline_since_build = self.inline_nudged_at = 0
+
+  def relock(self, fingerprint: str) -> bool:
+    """Undoes the lock lift if the rebuild that lifted it (fingerprint) is not a clean one.
+
+    The new fingerprint is kept, so the same deliverables do not lift the lock again."""
+    if self._lift and fingerprint and fingerprint == self.built_fp:
+      self.built_turn, self.nudges, self.last_nudge_turn = self._lift
+      self._lift = None
+      return True
+    return False
 
   def count_inline(self, calls: list[dict[str, Any]]) -> int:
     """Counts the bash calls in a turn that run inline code, and records them."""

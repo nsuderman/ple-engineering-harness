@@ -262,7 +262,12 @@ RESPONSES_ONLY = re.compile(
     r"/v1/responses|not supported.{0,80} in /v1/chat/completions"
 )
 CACHE_MARK = "claude" in MODEL.lower()
-COMPACT_AT_TOKENS = int(os.environ.get("COMPACT_AT_TOKENS", "150000"))
+# HARNESS_MODE=lean: one agent, standard tools, the deliverable checker, stop-when-done and the
+# regression guard; no 4-step workflow, vault briefs, auditor or parallel workers, and an earlier
+# compaction point. Each piece can still be forced back on with its own variable.
+HARNESS_MODE = os.environ.get("HARNESS_MODE", "full").strip().lower() or "full"
+LEAN = HARNESS_MODE == "lean"
+COMPACT_AT_TOKENS = int(os.environ.get("COMPACT_AT_TOKENS", "48000" if LEAN else "150000"))
 TOOL_RESULT_CHARS = 30_000
 TOOL_SPILL_CHARS = 30_000
 DIRECT_MCP_CHARS = 40_000
@@ -291,7 +296,7 @@ FIRST_DRAFT_REPEAT_TURNS = int(os.environ.get("FIRST_DRAFT_REPEAT_TURNS", "6") o
 # ending the run, up to this many times.
 STALL_RESCUES = int(os.environ.get("STALL_RESCUES", "3") or 3)
 # T-014: 0 removes the parallel_workers tool from the lead agent (A/B its value on real runs).
-PARALLEL_WORKERS = int(os.environ.get("PARALLEL_WORKERS", "1") or 1)
+PARALLEL_WORKERS = int(os.environ.get("PARALLEL_WORKERS", "0" if LEAN else "1") or 0)
 # T-010: seconds allowed for the Turn-0 full-text extraction of every project document.
 FULLTEXT_BUDGET_SEC = int(os.environ.get("FULLTEXT_BUDGET_SEC", "150") or 150)
 # T-013: force the task mode (calc | document); empty = detect.

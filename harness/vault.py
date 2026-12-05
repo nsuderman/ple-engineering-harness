@@ -18,6 +18,7 @@ from harness.config import (
     AUDIT_MAX_TOKENS,
     COMMON_PROBED_PACKAGES,
     HARNESS_EFFORT,
+    LEAN,
     PARALLEL_AUDIT_WORKERS,
     RECONCILE_MAX_TOKENS,
 )
@@ -25,7 +26,8 @@ from harness.config import (
 # Turn-0 cluster workers that summarise the documents into vault_truth.md (an LLM pass over
 # every document). VAULT_BRIEFS=0 keeps the vault, its search and the full-text index but
 # skips the workers, to measure what the briefs are worth against their time and tokens.
-VAULT_BRIEFS = os.environ.get("VAULT_BRIEFS", "1").strip().lower() not in ("0", "false", "no", "off")
+VAULT_BRIEFS = os.environ.get("VAULT_BRIEFS", "0" if LEAN else "1").strip().lower() not in (
+    "0", "false", "no", "off")
 
 # Development only: reuse turn-0 brief texts between test runs of the same task. With
 # HARNESS_CHECKPOINT=1 each worker reply is saved under /logs/artifacts/ple_ckpt/brief_cache/

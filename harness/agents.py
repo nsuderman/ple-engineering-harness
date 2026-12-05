@@ -56,8 +56,8 @@ SPECIALIST_PRESETS: dict[str, str] = {
 }
 
 SYSTEM = """You are an expert engineer working in a Linux container. Your tools act inside it: bash (it starts in \
-{workdir}), read_file{image_tools}, write_file, write_docx, edit_file, clause_search, vault_search, vault_tag, load_skill{worker_tools}, and \
-run_auditor. The container has no internet access.{mcp}
+{workdir}), read_file{image_tools}, write_file, write_docx, edit_file, clause_search, vault_search, vault_tag, load_skill{worker_tools}{audit_tool}. The \
+container has no internet access.{mcp}
 {env_packages}
 
 Documents: `/tmp/_ple_vault/` holds the task spec, a conflict summary and short excerpt notes per document. The complete text \
@@ -71,7 +71,7 @@ status, clause heading and page, so every citation names document + clause. Neve
 Rules that hold throughout:
 - Get the complete deliverable package onto disk early and keep it complete; improve it in place. A run that stops at any \
 moment must leave gradable files.
-- `check_deliverables.py` (written in step 1) is your format test. The harness runs it after every deliverable change and \
+- `check_deliverables.py` (write it early) is your format test. The harness runs it after every deliverable change and \
 shows you the result; you cannot finish while it fails.
 - Run every script right after you write or edit it. No placeholders, `import random` or silent `except:` fallbacks.
 - Call `load_skill` for a step or format checklist (`fmt_dxf_ezdxf`, `fmt_excel_openpyxl`, `fmt_csv_md_zip`).
@@ -98,6 +98,16 @@ requirement-tracing table or basis note the task asks for from REQUIREMENTS.csv.
 4. `audit_fix`: `run_auditor()`, fix every CRITICAL/MAJOR finding at its root, rebuild, recheck, finish. A fix that \
 rewrites `results.json` puts the step back to `refine` until the `build_commands` have rebuilt every deliverable from it \
 and the checker passes again."""
+
+WORKFLOW_LEAN = """How to work:
+1. Read the task statement and the documents it names (`clause_search`, the full text); note every deliverable, its \
+format and path, and the hard limits.
+2. Early, write `<project_dir>/check_deliverables.py`: it checks the schema the task specifies (file names, archive \
+members, sheets, columns, layers, sections, minimum rows) and exits non-zero with one FAIL line per problem.
+3. Write one script that computes the values and writes every deliverable in its final format at its required path, \
+run it, and fix it until the checker passes. Improve that script in place; do not start over.
+4. Check the key numbers against the governing requirements once, fix what is wrong, rebuild, and finish. Batch \
+independent commands into one tool call or one script instead of many small probes."""
 
 WORKFLOW_DOCUMENT = """Workflow (document / review / reply task). The harness tracks the step in `/tmp/_ple_vault/STATE.json`:
 1. `contract`: write `/tmp/_ple_vault/CONTRACT.json` (required outputs, structure, governing documents, constraints), \

@@ -26,6 +26,7 @@ from harness.agents import (
     format_env_packages,
 )
 from harness.config import (
+    LEAN,
     AUDITOR_INCLUDE_REPRO,
     AUDITOR_MAX_ROUNDS,
     AUDITOR_MAX_TOKENS,
@@ -1422,7 +1423,8 @@ async def run_pre_finish_review(
     return False, msg
 
   need_audit = (
-      (not getattr(agent, "auditor_ran", False) or getattr(agent, "_deliverables_dirty", False))
+      not LEAN
+      and (not getattr(agent, "auditor_ran", False) or getattr(agent, "_deliverables_dirty", False))
       and getattr(agent, "audit_rounds", 0) < AUDITOR_MAX_ROUNDS
       and (getattr(agent, "turn_budget", MAX_TURNS) - agent.turn_count) >= 2
       and (left is None or left > max(agent.finish_margin + 240, 600))

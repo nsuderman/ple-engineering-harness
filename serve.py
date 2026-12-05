@@ -50,6 +50,7 @@ from harness.agents import (
     SYSTEM,
     WORKFLOW_CALC,
     WORKFLOW_DOCUMENT,
+    WORKFLOW_LEAN,
     format_env_packages,
 )
 from harness.config import (
@@ -67,6 +68,7 @@ from harness.config import (
     HARNESS_TIME_BUDGET_SEC,
     KEEP_FULL_TOOL_RESULTS,
     KEEP_RECENT_RESULTS,
+    LEAN,
     LIGHT_THINK_TURNS,
     MAX_TOOLS,
     MAX_TURNS,
@@ -139,6 +141,7 @@ class Agent:
         t for t in TOOLS
         if (PARALLEL_WORKERS or t["function"]["name"] != "parallel_workers")
         and (self.vision or t["function"]["name"] != "view_image")
+        and not (LEAN and t["function"]["name"] == "run_auditor")
     ]
     self.mcp: dict[str, tuple[MCPServer, dict[str, Any]]] = {}
     self.messages: list[dict[str, Any]] = []
@@ -368,14 +371,18 @@ class Agent:
             " sheets, PDF pages) or bash: " + ", ".join(listed)
             + (f", and {more} more in /tmp/_ple_vault/fulltext/NOT_INDEXED.txt" if more > 0 else "")
             + "]")
-      step1_banner = await self.workflow.init_state(
-          self.session,
-          self.project_dir,
-          self.task_md_brief,
-          self.expected_deliverables(),
-          instruction_text=self.session.instruction or "",
-          mode=self.task_mode,
-      )
+      step1_banner = ""
+      if LEAN:
+        self.workflow.enabled = False  # lean mode: no step engine, banners or step skills
+      else:
+        step1_banner = await self.workflow.init_state(
+            self.session,
+            self.project_dir,
+            self.task_md_brief,
+            self.expected_deliverables(),
+            instruction_text=self.session.instruction or "",
+            mode=self.task_mode,
+        )
       if step1_banner:
         initial_user = f"{initial_user}\n\n{step1_banner}"
 
@@ -392,8 +399,10 @@ class Agent:
                   env_packages=env_pkg_text,
                   worker_tools=", parallel_workers" if PARALLEL_WORKERS else "",
                   image_tools=", view_image" if self.vision else "",
+                  audit_tool="" if LEAN else ", and run_auditor",
                   workflow_block=(
-                      WORKFLOW_DOCUMENT if self.task_mode == "document" else WORKFLOW_CALC
+                      WORKFLOW_LEAN if LEAN
+                      else WORKFLOW_DOCUMENT if self.task_mode == "document" else WORKFLOW_CALC
                   ),
               ),
           },
@@ -414,6 +423,7 @@ class Agent:
           model=MODEL,
           expected=self.expected_deliverables(),
           task_mode=self.task_mode,
+          harness_mode="lean" if LEAN else "full",
           parallel_workers=PARALLEL_WORKERS,
       )
 
@@ -681,7 +691,8 @@ class Agent:
                   " `/tmp/_ple_vault/TASK_SPEC.md`.]"
               )
             if (
-                self.audit_rounds == 0
+                not LEAN
+                and self.audit_rounds == 0
                 and (self.turn_budget - self.turn_count) >= 4
                 and (left is None or left > max(self.finish_margin + 240, 600))
                 and bool(self.task_md_brief)
@@ -693,7 +704,8 @@ class Agent:
                 self._last_audited_deliv_fp = deliv_fp
               self.messages[-1]["content"] += "\n" + audit_res["formatted_feedback"]
       if (
-          self.turn_count == max(1, self.turn_budget - 4)
+          not LEAN
+          and self.turn_count == max(1, self.turn_budget - 4)
           and expected
           and not missing_now
           and (not self.auditor_ran or self._deliverables_dirty)

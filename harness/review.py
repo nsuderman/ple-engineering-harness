@@ -1,0 +1,230 @@
+"""Requirements review (lean mode): a second reader compares the task with what is on disk.
+
+The model's own checks only test what it thought of. In the overnight runs it shipped a design
+basis reading "(placeholder - being completed)", a one-row register, and an IFC whose services were
+not one connected network, each time with its own checks passing. So at a few points the harness
+makes one tool-free call: the task statement plus a digest of the deliverables as they are on disk
+(files, archive members, row counts, headers, headings, sheet rows, drawing layers and entities,
+model classes, the start of each text), with the question "what does the task ask for that these
+files do not have yet?" The answer goes to the model as its own message.
+
+When: the first time every deliverable exists; after a rebuild, at most every REVIEW_EVERY turns;
+and at the first finish on each build (a finish with gaps is refused once). At most REVIEW_MAX
+reviews per run. The reviewer sees only the task statement and the deliverables.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import re
+from typing import Any
+
+from harness.config import REVIEW_EVERY, REVIEW_MAX
+from harness.llm import visible
+
+DIGEST_LIMIT = 22_000  # characters of digest sent to the reviewer
+DIGEST_TIMEOUT_SEC = 90
+
+# Runs in the task container with the standard library only. Prints "DIGEST:" + text.
+_DIGEST_PY = r'''
+import io, json, os, re, sys, zipfile
+from collections import Counter
+PER = 2200
+def clip(s, n=PER):
+    return s if len(s) <= n else s[:n] + f" ...[{len(s) - n} more chars]"
+def text_part(t):
+    heads = [l.strip()[:90] for l in t.splitlines() if l.lstrip().startswith("#")][:40]
+    return f"{len(t)} chars" + (f"; headings: {' | '.join(heads)}" if heads else "") + "\n" + clip(t, 1500)
+def xlsx_part(raw):
+    z = zipfile.ZipFile(io.BytesIO(raw)); names = z.namelist()
+    shared = []
+    if "xl/sharedStrings.xml" in names:
+        x = z.read("xl/sharedStrings.xml").decode("utf-8", "replace")
+        shared = [re.sub(r"<[^>]+>", "", si) for si in re.findall(r"<si>(.*?)</si>", x, re.S)]
+    titles = re.findall(r'<sheet [^>]*name="([^"]+)"', z.read("xl/workbook.xml").decode("utf-8", "replace")) if "xl/workbook.xml" in names else []
+    sheets = sorted(m for m in names if m.startswith("xl/worksheets/sheet") and m.endswith(".xml"))
+    out = []
+    for i, m in enumerate(sheets[:12]):
+        x = z.read(m).decode("utf-8", "replace"); rows = re.findall(r"<row[^>]*>(.*?)</row>", x, re.S)
+        shown = []
+        for r in rows[:4]:
+            vals = []
+            for c in re.findall(r"<c([^>]*)>(.*?)</c>", r, re.S)[:12]:
+                v = re.search(r"<v>(.*?)</v>", c[1], re.S); t = re.search(r"<t[^>]*>(.*?)</t>", c[1], re.S)
+                val = (t.group(1) if t else v.group(1) if v else "")
+                if 't="s"' in c[0] and val.isdigit() and int(val) < len(shared):
+                    val = shared[int(val)]
+                vals.append(val[:40])
+            shown.append(" | ".join(vals))
+        out.append(f"sheet {titles[i] if i < len(titles) else m}: {len(rows)} rows\n  " + "\n  ".join(shown))
+    return "\n".join(out)
+def dxf_part(t):
+    lines = t.splitlines(); pairs = list(zip(lines[0::2], lines[1::2]))
+    ents, layers, texts, in_ent = Counter(), Counter(), [], False
+    for code, val in pairs:
+        code, val = code.strip(), val.strip()
+        if code == "2" and val == "ENTITIES": in_ent = True
+        elif code == "0" and val == "ENDSEC": in_ent = False
+        elif in_ent and code == "0": ents[val] += 1
+        elif in_ent and code == "8": layers[val] += 1
+        elif in_ent and code == "1" and len(texts) < 30: texts.append(val[:60])
+    return (f"entities {dict(ents.most_common(12))}; layers {dict(layers.most_common(20))}"
+            + (f"\n  texts: {' | '.join(texts)}" if texts else ""))
+def part(name, raw):
+    n = name.lower()
+    try:
+        if n.endswith((".csv", ".tsv")):
+            t = raw.decode("utf-8", "replace"); ls = [l for l in t.splitlines() if l.strip()]
+            body = "\n".join(ls[1:7]) + (f"\n ...\n last: {ls[-1][:300]}" if len(ls) > 8 else "")
+            return f"{max(0, len(ls) - 1)} data rows; header: {ls[0][:400] if ls else '(empty)'}\n{clip(body, 1500)}"
+        if n.endswith((".md", ".txt", ".json", ".yaml", ".yml", ".html", ".tex", ".xml", ".inp")):
+            return text_part(raw.decode("utf-8", "replace"))
+        if n.endswith(".docx"):
+            x = zipfile.ZipFile(io.BytesIO(raw)).read("word/document.xml").decode("utf-8", "replace")
+            paras = [re.sub(r"<[^>]+>", "", p).strip() for p in x.split("</w:p>")]
+            return text_part("\n".join(p for p in paras if p))
+        if n.endswith((".xlsx", ".xlsm")):
+            return xlsx_part(raw)
+        if n.endswith(".dxf"):
+            return dxf_part(raw.decode("utf-8", "replace"))
+        if n.endswith(".ifc"):
+            t = raw.decode("utf-8", "replace")
+            cls = Counter(re.findall(r"=\s*(IFC[A-Z0-9]+)\s*\(", t))
+            names = re.findall(r"=\s*IFC(?:SYSTEM|DISTRIBUTIONSYSTEM|BUILDINGSTOREY|SPACE)\s*\('[^']*',[^,]*,'([^']*)'", t)[:20]
+            return f"{len(t)} chars; classes {dict(cls.most_common(25))}" + (f"; named: {', '.join(names)}" if names else "")
+        if n.endswith(".pdf"):
+            return f"PDF, {len(raw)} bytes, about {raw.count(b'/Type /Page') - raw.count(b'/Type /Pages')} pages"
+        if n.endswith(".py"):
+            return f"script, {len(raw)} bytes"
+    except Exception as e:
+        return f"{len(raw)} bytes (not readable: {str(e)[:80]})"
+    return f"{len(raw)} bytes"
+paths = json.loads(sys.argv[1]); out = []
+for p in paths:
+    files = []
+    if p.endswith("/"):
+        if os.path.isdir(p):
+            files = sorted(os.path.join(p, f) for f in os.listdir(p) if os.path.isfile(os.path.join(p, f)))[:30]
+        else:
+            out.append(f"## {p}\nMISSING (folder does not exist)")
+    elif os.path.isfile(p):
+        files = [p]
+    else:
+        out.append(f"## {p}\nMISSING"); continue
+    for f in files:
+        raw = open(f, "rb").read()
+        if f.lower().endswith(".zip"):
+            try:
+                z = zipfile.ZipFile(io.BytesIO(raw)); ms = [m for m in z.infolist() if not m.filename.endswith("/")]
+                out.append(f"## {f} (zip, {len(ms)} members: " + ", ".join(f"{m.filename} {m.file_size}B" for m in ms[:40]) + ")")
+                for m in ms[:25]:
+                    out.append(f"### member {m.filename}\n" + clip(part(m.filename, z.read(m.filename))))
+            except Exception as e:
+                out.append(f"## {f}\nnot a readable zip: {str(e)[:120]}")
+        else:
+            out.append(f"## {f}\n" + clip(part(f, raw)))
+print("DIGEST:" + "\n".join(out))
+'''
+
+REVIEW_SYSTEM = """You check engineering deliverables against the task statement they answer.
+You get the task statement and a digest of the deliverable files as they are on disk now: file and
+archive member names and sizes, row counts, headers, headings, sheet rows, drawing layers and
+entities, model element classes, and the start of each text.
+
+List what the task asks for that these files do not have yet:
+- a required file, archive member, sheet, column, section, table, drawing layer, element type or
+  item that is absent, empty, a placeholder, or clearly cut short;
+- content the task requires (a value, a comparison, a recommendation, a justification, a
+  requirement row with its source) that is missing or only stubbed;
+- a stated limit, gate or coverage rule that the digest shows is not met.
+Be concrete: name the file or member and the missing item, and quote the task's words. Only list
+gaps the digest shows; say nothing about what it cannot show. Do not suggest values or answers.
+
+Reply with at most 10 lines, most important first, each starting with "- ". If nothing is missing,
+reply exactly: NO GAPS"""
+
+
+async def digest(session: Any, expected: list[str]) -> str:
+  """A readable summary of the deliverables' contents ("" if it cannot be made)."""
+  if not expected:
+    return ""
+  code = base64.b64encode(_DIGEST_PY.encode()).decode()
+  arg = base64.b64encode(json.dumps(expected).encode()).decode()
+  cmd = (f"timeout {DIGEST_TIMEOUT_SEC} python3 -c \"import base64,sys; sys.argv=['d',"
+         f" base64.b64decode('{arg}').decode()]; exec(base64.b64decode('{code}').decode())\"")
+  try:
+    res = await session.exec(cmd, DIGEST_TIMEOUT_SEC + 15)
+  except Exception:  # pylint: disable=broad-except
+    return ""
+  out = res.get("output") or ""
+  i = out.find("DIGEST:")
+  if i < 0:
+    return ""
+  d = out[i + len("DIGEST:"):].strip()
+  return d if len(d) <= DIGEST_LIMIT else d[:DIGEST_LIMIT] + "\n...[digest cut]"
+
+
+def parse_gaps(text: str) -> list[str]:
+  """The reviewer's gap lines (empty for NO GAPS or an unusable reply)."""
+  body = (text or "").strip()
+  if not body or re.fullmatch(r"\W*NO GAPS\W*", body, re.I):
+    return []
+  lines = [ln.strip()[2:].strip() for ln in body.splitlines() if ln.strip().startswith(("- ", "* "))]
+  return [ln[:400] for ln in lines if ln][:10]
+
+
+def message(gaps: list[str], turn: int, closing: bool) -> str:
+  lead = "[REQUIREMENTS REVIEW BEFORE FINISHING" if closing else "[REQUIREMENTS REVIEW"
+  return (f"{lead} — turn {turn}. A second reader compared the task statement with your"
+          " deliverables as they are on disk now and found these gaps:\n"
+          + "\n".join(f"- {g}" for g in gaps)
+          + "\nFix them in the build scripts (not by hand-editing outputs), rebuild every deliverable,"
+          " and re-run the checks. If one is not a real gap, say why in one line and move on."
+          + (" Then finish." if closing else "") + "]")
+
+
+class RequirementsReview:
+  """Per-run state: when the last review ran and which builds were reviewed at a finish."""
+
+  def __init__(self) -> None:
+    self.count = 0
+    self.last_turn = 0
+    self.last_fp = ""
+    self.finish_fps: set[str] = set()
+
+  def due(self, turn: int, fingerprint: str) -> bool:
+    """After a build: the first one, or a changed one at least REVIEW_EVERY turns after the last review."""
+    if not fingerprint or self.count >= REVIEW_MAX or fingerprint == self.last_fp:
+      return False
+    return self.count == 0 or turn - self.last_turn >= REVIEW_EVERY
+
+  async def run(self, agent: Any, expected: list[str], reason: str, fingerprint: str) -> list[str]:
+    """One review call; returns the gaps (also records the review)."""
+    self.count += 1
+    self.last_turn, self.last_fp = agent.turn_count, fingerprint
+    d = await digest(agent.session, expected)
+    if not d:
+      return []
+    try:
+      txt = await agent.llm.call_worker(
+          agent.session, REVIEW_SYSTEM,
+          "Task statement:\n" + (agent.session.instruction or "")[:24_000]
+          + "\n\nDigest of the deliverables on disk:\n" + d,
+          max_tokens=6000, finish_margin=agent.finish_margin,
+          audit_caller=f"review:{reason}", audit_turn=agent.turn_count)
+    except Exception as exc:  # pylint: disable=broad-except
+      await agent.session.log(f"review: failed ({str(exc)[:160]})")
+      return []
+    gaps = parse_gaps(visible(txt or ""))
+    await agent.telemetry.emit("req_review", turn=agent.turn_count, reason=reason, gaps=len(gaps),
+                               first=(gaps[0][:200] if gaps else ""))
+    return gaps
+
+  async def finish_gate(self, agent: Any, expected: list[str], fingerprint: str) -> str:
+    """At a finish: review once per build; returns the refusal message if gaps were found."""
+    if not fingerprint or fingerprint in self.finish_fps or self.count >= REVIEW_MAX + 2:
+      return ""
+    self.finish_fps.add(fingerprint)
+    gaps = await self.run(agent, expected, "finish", fingerprint)
+    return message(gaps, agent.turn_count, closing=True) if gaps else ""

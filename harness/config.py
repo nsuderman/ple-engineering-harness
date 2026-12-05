@@ -301,6 +301,12 @@ TOKEN_CEILING = int(os.environ.get("TOKEN_CEILING", "12000000") or 0)
 REBUILD_NUDGE_TURNS = int(os.environ.get("REBUILD_NUDGE_TURNS", "20") or 20)
 STALE_STOP_NUDGES = int(os.environ.get("STALE_STOP_NUDGES", "0") or 0)
 INLINE_NUDGE_COUNT = int(os.environ.get("INLINE_NUDGE_COUNT", "6") or 0)
+# Requirements review (harness/review.py): a tool-free call compares the task with a digest of the
+# deliverables on disk at the first build, after rebuilds (at most every REVIEW_EVERY turns) and at
+# the first finish per build. On by default in lean mode (full mode has its own auditors).
+REQ_REVIEW = os.environ.get("REQ_REVIEW", "1" if LEAN else "0") not in ("0", "", "false", "no")
+REVIEW_EVERY = int(os.environ.get("REVIEW_EVERY", "25") or 25)
+REVIEW_MAX = int(os.environ.get("REVIEW_MAX", "6") or 6)
 STOP_BACKSTOP_TURNS = HARD_MAX_TURNS or int(os.environ.get("STOP_BACKSTOP_TURNS", "400") or 400)
 # Local testing only: end the run after this many seconds (0 = use the task's real limit), so every
 # time-based rule (first draft, budget extension, finish margin, safety net) is exercised in a short

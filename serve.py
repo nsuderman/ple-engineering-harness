@@ -44,6 +44,7 @@ from harness import images
 from harness import checkpoint
 from harness.keeper import Keeper
 from harness.stop_rule import ProgressStop
+from harness import review as review_mod
 from harness.agents import (
     MCP_CATALOG,
     MCP_DIRECT,
@@ -77,6 +78,7 @@ from harness.config import (
     REBUILD_NUDGE_TURNS,
     STALE_STOP_NUDGES,
     INLINE_NUDGE_COUNT,
+    REQ_REVIEW,
     STOP_BACKSTOP_TURNS,
     STOP_RULE,
     TOKEN_CEILING,
@@ -211,6 +213,8 @@ class Agent:
     # Time-based run length (see config: HARD_MAX_TURNS / TURN_EXTENSION).
     self.turn_budget: int = STOP_BACKSTOP_TURNS if PROGRESS_STOP else MAX_TURNS
     self.stopper = ProgressStop(TOKEN_CEILING, REBUILD_NUDGE_TURNS, STALE_STOP_NUDGES, INLINE_NUDGE_COUNT)
+    self.reviewer = review_mod.RequirementsReview()
+    self._deliv_fp = ""
     self.budget_extensions: int = 0
     self.run_start_left: float | None = None
     self.first_draft_notices: int = 0
@@ -611,6 +615,14 @@ class Agent:
                                       built_turn=self.stopper.built_turn)
             self.messages.append({"role": "user", "content": stale_msg})
             continue
+          if REQ_REVIEW and not await self.missing_deliverables():
+            exp_now = self.expected_deliverables()
+            fp_now = await auditor.deliverables_fingerprint(self.session, exp_now)
+            review_msg = await self.reviewer.finish_gate(self, exp_now, fp_now)
+            if review_msg:
+              nudges = 0
+              self.messages.append({"role": "user", "content": review_msg})
+              continue
           accepted, feedback = await auditor.run_pre_finish_review(
               self, text, left
           )
@@ -696,6 +708,7 @@ class Agent:
             " values. Read further only for a specific gap, after they all exist.]")
       if expected and not missing_now:
         deliv_fp = await auditor.deliverables_fingerprint(self.session, expected)
+        self._deliv_fp = deliv_fp
         self.stopper.note_deliverables(self.turn_count, deliv_fp)
         deliv_changed = bool(deliv_fp) and (
             deliv_fp != self._last_inspected_deliv_fp
@@ -785,6 +798,12 @@ class Agent:
               turns_since_write=self.turns_since_write, tokens=self.stopper.tokens(self.llm),
               built_turn=self.stopper.built_turn)
           return await self.finish(msg)
+      if (REQ_REVIEW and expected and not missing_now
+          and self.reviewer.due(self.turn_count, self._deliv_fp)):
+        gaps = await self.reviewer.run(self, expected, "build", self._deliv_fp)
+        if gaps:  # its own message, like the stop rule's requests
+          self.messages.append({"role": "user",
+                                "content": review_mod.message(gaps, self.turn_count, closing=False)})
       workflow_note = await self.workflow.sync_after_turn(
           self.session,
           self.project_dir,

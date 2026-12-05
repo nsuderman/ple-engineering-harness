@@ -29,7 +29,9 @@ deliverable schema into an executable checker. Do not solve anything yet.
    counts, numbers stored as numbers and not text. It must also test every hard requirement the task
    states that can be measured from the deliverables (pass/fail gates, limits, clearances, coverage,
    counts), computed from the files with the task's own thresholds: a valid file that misses a stated
-   requirement still scores 0. Print one `FAIL: ...` line per problem and exit 1, or print
+   requirement still scores 0. Read the written files back the way a reader would (geometry as a
+   viewer computes it, cells as stored), never from values your builder stored beside them for
+   the checker: those agree with the builder even when the file is wrong. Print one `FAIL: ...` line per problem and exit 1, or print
    `PASS` and exit 0. Standard library plus installed packages only. Keep it under a minute. The harness
    runs it automatically after every deliverable change and will not let you finish while it fails.
 3. `/tmp/_ple_vault/REQUIREMENTS.csv`: the requirements log, with header

@@ -79,7 +79,7 @@ Rules that hold throughout:
 moment must leave gradable files.
 - `check_deliverables.py` (write it early) is your test of the format and of every hard requirement the task states \
 (pass/fail gates, limits, clearances, coverage, counts), each measured from the deliverables with the task's own \
-thresholds. A valid file that misses a stated requirement still scores 0. The harness runs it after every \
+thresholds, reading the files back as a reader would (not from values your builder stored beside them). A valid file that misses a stated requirement still scores 0. The harness runs it after every \
 deliverable change and shows you the result; you cannot finish while it fails.
 - Run every script right after you write or edit it. No placeholders, `import random` or silent `except:` fallbacks.
 - Call `load_skill` for a step or format checklist (`fmt_dxf_ezdxf`, `fmt_excel_openpyxl`, `fmt_csv_md_zip`, `fmt_ifc_ifcopenshell`).
@@ -112,7 +112,8 @@ WORKFLOW_LEAN = """How to work:
 format and path, and the hard limits.
 2. Early, write `<project_dir>/check_deliverables.py`: it checks the schema the task specifies (file names, archive \
 members, sheets, columns, layers, sections, minimum rows) and every hard requirement the task states that can be \
-measured from the deliverables (gates, limits, clearances, coverage, counts; the task's own thresholds), and exits \
+measured from the deliverables (gates, limits, clearances, coverage, counts; the task's own thresholds; read the \
+written files back, e.g. geometry as a viewer computes it, not values your builder also stored), and exits \
 non-zero with one FAIL line per problem. Extend it as you learn the requirements; keep it under a minute.
 3. Write one build script that writes every deliverable in its final format at its required path, run it, and fix \
 it until the checker passes. Improve it in place; do not start over. Explore inline as much as you like (look at a \

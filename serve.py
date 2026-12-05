@@ -219,6 +219,8 @@ class Agent:
                                 REBUILD_LOCK_NUDGES)
     self.reviewer = review_mod.RequirementsReview()
     self._deliv_fp = ""
+    self._content_fp = ""      # what the deliverables say (auditor.deliverables_content_fingerprint)
+    self._content_fp_of = ""   # the mtime fingerprint _content_fp was taken at
     self.budget_extensions: int = 0
     self.run_start_left: float | None = None
     self.first_draft_notices: int = 0
@@ -713,7 +715,22 @@ class Agent:
       if expected and not missing_now:
         deliv_fp = await auditor.deliverables_fingerprint(self.session, expected)
         self._deliv_fp = deliv_fp
-        self.stopper.note_deliverables(self.turn_count, deliv_fp)
+        if PROGRESS_STOP and deliv_fp and deliv_fp != self._content_fp_of:
+          # rebuild progress is judged on content: re-running an unchanged builder only moves
+          # timestamps and random ids, and must not count as a rebuild (nor lift the lock)
+          prev_content = self._content_fp
+          self._content_fp = (await auditor.deliverables_content_fingerprint(self.session, expected)
+                              or deliv_fp)
+          self._content_fp_of = deliv_fp
+          if prev_content and self._content_fp == prev_content:
+            await self.telemetry.emit("rebuild_same_content", turn=self.turn_count,
+                                      locked=self.stopper.rebuild_locked())
+            if self.stopper.rebuild_locked():
+              self._relock_note = (
+                  "[REBUILD LOCK STAYS ON — that rebuild produced the same deliverables as before;"
+                  " only timestamps and generated ids changed. Put your newer results into the"
+                  " builder (edit_file), then run it.]")
+        self.stopper.note_deliverables(self.turn_count, self._content_fp or deliv_fp)
         deliv_changed = bool(deliv_fp) and (
             deliv_fp != self._last_inspected_deliv_fp
         )
@@ -967,7 +984,7 @@ class Agent:
       res = checker_mod.apply_format_problems(res, fmt)
       await self.telemetry.emit("format_check", turn=self.turn_count, files=len(fmt),
                                 first=next(iter(fmt.values()))[0][:200])
-      if PROGRESS_STOP and self.stopper.relock(self._deliv_fp):
+      if PROGRESS_STOP and self.stopper.relock(self._content_fp or self._deliv_fp):
         await self.telemetry.emit("rebuild_relock", turn=self.turn_count)
         self._relock_note = (
             "[REBUILD LOCK STAYS ON — the rebuild that changed the deliverables added placeholder or"

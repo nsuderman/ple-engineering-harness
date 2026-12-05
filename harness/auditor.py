@@ -384,6 +384,68 @@ async def deliverables_fingerprint(session: Any, expected: list[str]) -> str:
   return ""
 
 
+_CONTENT_FP_CODE = r'''
+import base64,hashlib,io,json,os,re,zipfile
+paths=json.loads(base64.b64decode(PATHS).decode())
+VOL=[re.compile(rb'\{?[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}?'),
+     re.compile(rb'\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?'),
+     re.compile(rb'(?<![\d.])24\d{5}\.\d{4,}'),
+     re.compile(rb'D:\d{14}[^)>]*'),
+     re.compile(rb'/ID\s*\[\s*<[0-9A-Fa-f]+>\s*<[0-9A-Fa-f]+>\s*\]')]
+IFC=[re.compile(rb"'[0-9A-Za-z_$]{22}'"), re.compile(rb'IFCOWNERHISTORY\([^;]*')]
+SKIP={'docProps/core.xml'}
+def dig(b,depth=0):
+  if b[:4]==b'PK\x03\x04' and depth<3:
+    try:
+      z=zipfile.ZipFile(io.BytesIO(b)); h=hashlib.sha1()
+      for n in sorted(z.namelist()):
+        if n in SKIP or n.endswith('/'): continue
+        h.update(n.encode()+b'\0'+dig(z.read(n),depth+1).encode())
+      return h.hexdigest()
+    except Exception: pass
+  for r in VOL: b=r.sub(b'#',b)
+  if b[:12]==b'ISO-10303-21':
+    for r in IFC: b=r.sub(b'#',b)
+  return hashlib.sha1(b).hexdigest()
+parts=[]
+for q in paths:
+  sub=[q]
+  if q.endswith('/') and os.path.isdir(q):
+    sub=sorted(os.path.join(r,f) for r,_,fs in os.walk(q) for f in fs)[:500] or [q]
+  for p in sub:
+    try:
+      st=os.stat(p)
+      if st.st_size>64*2**20: parts.append(f'{p}:{st.st_size}:{st.st_mtime_ns}'); continue
+      with open(p,'rb') as fh: parts.append(p+':'+dig(fh.read()))
+    except OSError: parts.append(p+':MISSING')
+print('CONTENT_FP:'+hashlib.sha1('\n'.join(parts).encode()).hexdigest()[:16])
+'''
+
+
+async def deliverables_content_fingerprint(session: Any, expected: list[str]) -> str:
+  """Fingerprint of what the deliverables say, blind to what changes on every save.
+
+  Timestamps, GUIDs, Julian dates (DXF headers), PDF dates/IDs, OOXML docProps/core.xml and IFC
+  GlobalIds/owner history are masked, and zip containers are compared member by member, so
+  re-running an unchanged builder gives the same fingerprint. "" on failure."""
+  if not expected:
+    return ""
+  b64_paths = base64.b64encode(json.dumps(expected).encode("utf-8")).decode("ascii")
+  code = f"PATHS={b64_paths!r}\n" + _CONTENT_FP_CODE
+  b64_code = base64.b64encode(code.encode("utf-8")).decode("ascii")
+  cmd = f"python3 -c \"import base64; exec(base64.b64decode({b64_code!r}).decode())\""
+  try:
+    res = await session.exec(cmd, 60)
+  except taskbridge.TaskError:
+    return ""
+  if res.get("exit_code") != 0:
+    return ""
+  for line in reversed((res.get("output") or "").splitlines()):
+    if line.startswith("CONTENT_FP:"):
+      return line[len("CONTENT_FP:"):].strip()
+  return ""
+
+
 def _normalize_severity(raw_sev: Any) -> str:
   sev = str(raw_sev or "MAJOR").strip().upper()
   if sev in ("CRITICAL", "MAJOR", "MINOR"):

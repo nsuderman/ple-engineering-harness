@@ -76,6 +76,7 @@ from harness.config import (
     PROGRESS_STOP,
     REBUILD_NUDGE_TURNS,
     STALE_STOP_NUDGES,
+    INLINE_NUDGE_COUNT,
     STOP_BACKSTOP_TURNS,
     STOP_RULE,
     TOKEN_CEILING,
@@ -209,7 +210,7 @@ class Agent:
     self.lean_build_nudged_at: int = 0
     # Time-based run length (see config: HARD_MAX_TURNS / TURN_EXTENSION).
     self.turn_budget: int = STOP_BACKSTOP_TURNS if PROGRESS_STOP else MAX_TURNS
-    self.stopper = ProgressStop(TOKEN_CEILING, REBUILD_NUDGE_TURNS, STALE_STOP_NUDGES)
+    self.stopper = ProgressStop(TOKEN_CEILING, REBUILD_NUDGE_TURNS, STALE_STOP_NUDGES, INLINE_NUDGE_COUNT)
     self.budget_extensions: int = 0
     self.run_start_left: float | None = None
     self.first_draft_notices: int = 0
@@ -764,13 +765,18 @@ class Agent:
       if checker_note:
         self.messages[-1]["content"] += f"\n{checker_note}"
       if PROGRESS_STOP:
+        self.stopper.count_inline(list(reply.calls.values()))
         action, msg = self.stopper.after_turn(self.turn_count, self.llm,
                                               bool(expected) and not missing_now)
         if action == "note":
           if "REBUILD OR FINISH" in msg:
             await self.telemetry.emit("rebuild_nudge", turn=self.turn_count,
                                       built_turn=self.stopper.built_turn, nudge=self.stopper.nudges)
-          self.messages[-1]["content"] += f"\n{msg}"
+          if "SAVE YOUR CALCULATIONS" in msg:
+            await self.telemetry.emit("inline_nudge", turn=self.turn_count,
+                                      inline=self.stopper.inline_since_build)
+          # its own message, not the tail of a tool result (Flash skimmed past those)
+          self.messages.append({"role": "user", "content": msg})
         elif action:
           await self.session.log(f"stop: {msg}")
           await self.telemetry.emit(

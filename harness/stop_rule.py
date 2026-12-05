@@ -17,19 +17,32 @@ So under this rule:
     (Flash did exactly that and an earlier stale-stop cut it off at turn 56). STALE_STOP_NUDGES > 0
     stops a run after that many ignored requests; the default 0 never does;
   * a finish while the deliverables are that stale is refused once, with the same request;
+  * calculations done in one-off inline commands (python -c, python - <<EOF) after the package
+    exists are counted; every INLINE_NUDGE_COUNT of them without a rebuild bring a request to move
+    the ones that feed the deliverables into the build scripts and re-run the builder. Flash did
+    22 such calculations without ever rebuilding its skeleton package: the results lived only in
+    the conversation, were exposed to compaction, and never reached the deliverables;
   * the task's time limit and a far-off turn backstop remain, for safety only.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Any
+
+# A one-off inline program in a shell command (the arguments are the tool call's JSON text).
+INLINE_CODE_RE = re.compile(r"\bpython\d*\s+(?:-c\b|-\s*<<)", re.I)
 
 
 class ProgressStop:
   """Per-run state for the progress rule."""
 
-  def __init__(self, token_ceiling: int, rebuild_nudge_turns: int, stale_stop_nudges: int = 0) -> None:
+  def __init__(self, token_ceiling: int, rebuild_nudge_turns: int, stale_stop_nudges: int = 0,
+               inline_nudge_count: int = 6) -> None:
     self.token_ceiling = token_ceiling
+    self.inline_nudge_count = inline_nudge_count
+    self.inline_since_build = 0
+    self.inline_nudged_at = 0
     self.rebuild_nudge_turns = rebuild_nudge_turns
     self.stale_stop_nudges = stale_stop_nudges
     self.built_fp = ""
@@ -43,6 +56,19 @@ class ProgressStop:
     """Records the deliverables' fingerprint; a change counts as a rebuild."""
     if fingerprint and fingerprint != self.built_fp:
       self.built_fp, self.built_turn, self.nudges, self.last_nudge_turn = fingerprint, turn, 0, 0
+      self.inline_since_build = self.inline_nudged_at = 0
+
+  def count_inline(self, calls: list[dict[str, Any]]) -> int:
+    """Counts the bash calls in a turn that run inline code, and records them."""
+    n = sum(1 for c in calls if c.get("name") == "bash"
+            and INLINE_CODE_RE.search(str(c.get("arguments") or "")[:600]))
+    self.note_inline(n)
+    return n
+
+  def note_inline(self, count: int) -> None:
+    """Counts one-off inline calculation commands run since the package was last built."""
+    if self.built_fp and count > 0:
+      self.inline_since_build += count
 
   def stale_for(self, turn: int) -> int:
     return turn - self.built_turn if self.built_fp else 0
@@ -82,6 +108,15 @@ class ProgressStop:
       self.nudges += 1
       self.last_nudge_turn = turn
       notes.append(self.rebuild_message(turn, closing=False))
+    elif (self.inline_nudge_count > 0 and stale
+          and self.inline_since_build - self.inline_nudged_at >= self.inline_nudge_count):
+      self.inline_nudged_at = self.inline_since_build
+      notes.append(
+          f"[SAVE YOUR CALCULATIONS — you have run {self.inline_since_build} one-off inline"
+          f" calculations since the deliverables were last built (turn {self.built_turn}). Their"
+          " results exist only in this conversation: they are lost when it is trimmed and are not in"
+          " the deliverables. Move the ones whose results belong in the deliverables into the build"
+          " scripts (or modules the builder imports), then run the builder.]")
     return ("note" if notes else ""), "\n".join(notes)
 
   def rebuild_message(self, turn: int, closing: bool) -> str:

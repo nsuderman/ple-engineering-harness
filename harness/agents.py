@@ -110,8 +110,12 @@ WORKFLOW_LEAN = """How to work:
 format and path, and the hard limits.
 2. Early, write `<project_dir>/check_deliverables.py`: it checks the schema the task specifies (file names, archive \
 members, sheets, columns, layers, sections, minimum rows) and exits non-zero with one FAIL line per problem.
-3. Write one script that computes the values and writes every deliverable in its final format at its required path, \
-run it, and fix it until the checker passes. Improve that script in place; do not start over.
+3. Write one build script that writes every deliverable in its final format at its required path, run it, and fix \
+it until the checker passes. Improve it in place; do not start over. Explore inline as much as you like (look at a \
+value, test a call, skim a table), but compute every number that goes into a deliverable in saved scripts the \
+builder runs, never only in a one-off command: its result is lost when the conversation is trimmed, and it never \
+reaches the package. After each new piece of calculation, re-run the builder so the deliverables always hold your \
+current results.
 4. Check the key numbers against the governing requirements once, fix what is wrong, rebuild, and finish. Batch \
 independent commands into one tool call or one script instead of many small probes."""
 

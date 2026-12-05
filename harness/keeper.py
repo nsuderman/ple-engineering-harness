@@ -71,22 +71,43 @@ def measure(path):
         out["units"], out["unit"] = u, kind
     return out
 paths = json.loads(sys.argv[1])
-files = []
+gone = json.loads(sys.argv[2]) if len(sys.argv) > 2 else []
+files, listed = [], set()
 for p in paths:
     if p.endswith("/"):
         if os.path.isdir(p):
-            files += sorted(os.path.join(p, f) for f in os.listdir(p) if os.path.isfile(os.path.join(p, f)))[:50]
+            found = sorted(os.path.join(p, f) for f in os.listdir(p) if os.path.isfile(os.path.join(p, f)))[:50]
+            files += found
+            listed.update(found)
     else:
         files.append(p)
-print(json.dumps({f: measure(f) for f in files}))
+out = {}
+for f in files:
+    out[f] = measure(f)
+    if f in listed:
+        out[f]["listed"] = True
+for f in gone:  # files of a deliverable folder that are no longer there: moved out, or lost?
+    if f in out:
+        continue
+    d = os.path.dirname(f)
+    for up in (os.path.dirname(d), os.path.dirname(os.path.dirname(d))):
+        q = os.path.join(up, os.path.basename(f))
+        if up and os.path.isfile(q):
+            out[f] = {"exists": False, "moved_to": q}
+            break
+print(json.dumps(out))
 '''
 
 
-async def measure(session: Any, paths: list[str]) -> dict[str, Any] | None:
-  """Measures the deliverables in the task container; None if that could not run."""
+async def measure(session: Any, paths: list[str], gone: list[str] | None = None) -> dict[str, Any] | None:
+  """Measures the deliverables in the task container; None if that could not run.
+
+  gone: files kept from a deliverable folder; one no longer there but found by name one or two
+  folders up is reported as moved out ({"exists": False, "moved_to": ...})."""
   if not paths:
     return None
-  cmd = (f"python3 -c {shlex.quote(_MEASURE_PY)} {shlex.quote(json.dumps(paths))}")
+  cmd = (f"python3 -c {shlex.quote(_MEASURE_PY)} {shlex.quote(json.dumps(paths))}"
+         f" {shlex.quote(json.dumps(gone or []))}")
   try:
     res = await session.exec(cmd, 120)
   except Exception:  # pylint: disable=broad-except
@@ -119,27 +140,37 @@ def _lost(good: dict[str, Any], now: dict[str, Any], label: str) -> str:
 
 def compare(good: dict[str, Any], now: dict[str, Any]) -> list[str]:
   """Lists what the current deliverables lost against the kept ones (empty if nothing)."""
-  out: list[str] = []
+  return [text for _, text in compare_paths(good, now)]
+
+
+def compare_paths(good: dict[str, Any], now: dict[str, Any]) -> list[tuple[str, str]]:
+  """(path, loss) for each loss against the kept deliverables.
+
+  A file the task did not name, listed from a deliverable folder, that the model moved out of it
+  (its own source or check script) is not a loss: overnight it15 moved memo_src.md and
+  check_deliverables.py out of output/, and every later package counted as a regression."""
+  out: list[tuple[str, str]] = []
   for path, g in (good or {}).items():
     if not g.get("exists"):
       continue
     n = (now or {}).get(path) or {"exists": False}
     if not n.get("exists"):
-      out.append(f"{path}: missing (it existed in the kept version)")
+      if not (g.get("listed") and n.get("moved_to")):
+        out.append((path, f"{path}: missing (it existed in the kept version)"))
       continue
     if "members" in g:
       nm = n.get("members") or {}
       for m, gm in g["members"].items():
         if m not in nm:
-          out.append(f"{path} member {m}: missing")
+          out.append((path, f"{path} member {m}: missing"))
         else:
           lost = _lost(gm, nm[m], f"{path} member {m}")
           if lost:
-            out.append(lost)
+            out.append((path, lost))
     else:
       lost = _lost(g, n, path)
       if lost:
-        out.append(lost)
+        out.append((path, lost))
   return out
 
 
@@ -159,9 +190,9 @@ async def keep(session: Any, measures: dict[str, Any]) -> bool:
   return not res.get("exit_code")
 
 
-async def restore(session: Any, measures: dict[str, Any]) -> list[str]:
-  """Puts the kept deliverables back; returns the paths restored."""
-  files = _files(measures)
+async def restore(session: Any, measures: dict[str, Any], only: list[str] | None = None) -> list[str]:
+  """Puts the kept deliverables back (only those paths, if given); returns the paths restored."""
+  files = [p for p in _files(measures) if only is None or p in only]
   if not files:
     return []
   rel = " ".join(shlex.quote(p.lstrip("/")) for p in files)
@@ -177,9 +208,13 @@ class Keeper:
     self.good_turn: int = 0
     self.warned_for: str = ""
 
+  def gone_candidates(self) -> list[str]:
+    """Kept files listed from a deliverable folder (checked for having been moved out)."""
+    return [p for p, m in self.good.items() if m.get("listed") and m.get("exists")]
+
   async def after_check(self, agent: Any, expected: list[str], passed: bool) -> str:
     """Call after each checker run; returns a warning for the model, or ""."""
-    now = await measure(agent.session, expected)
+    now = await measure(agent.session, expected, self.gone_candidates())
     if now is None:
       return ""
     lost = compare(self.good, now) if self.good else []
@@ -198,6 +233,7 @@ class Keeper:
           " so nothing is lost. If the run ends like this, the harness ships the earlier"
           " version.]")
     if passed:
+      now = {p: m for p, m in now.items() if m.get("exists")}
       if await keep(agent.session, now):
         self.good, self.good_turn, self.warned_for = now, agent.turn_count, ""
         await agent.session.log(f"keeper: kept the deliverables that passed at turn {agent.turn_count}")
@@ -207,16 +243,20 @@ class Keeper:
     """Puts the kept deliverables back if the current ones are missing, failing or poorer."""
     if not self.good:
       return []
-    now = await measure(agent.session, expected)
+    now = await measure(agent.session, expected, self.gone_candidates())
     if now is None:
       return []
-    lost = compare(self.good, now)
+    pairs = compare_paths(self.good, now)
+    lost = [x for _, x in pairs]
     hard = [x for x in lost if is_hard(x)]
     if not hard and checker_passed:
       if lost:
         await agent.session.log(f"keeper: kept the current deliverables despite {'; '.join(lost[:3])}")
       return []
-    restored = await restore(agent.session, self.good)
+    # The checker passes and only some files lost content: put back just those, so the newer work in
+    # the others stays (it15 had its final memo replaced by the turn-24 one along with two moved files).
+    only = sorted({p for p, x in pairs if is_hard(x)}) if checker_passed else None
+    restored = await restore(agent.session, self.good, only)
     if restored:
       why = "; ".join(hard[:4]) if hard else "the checker fails on the current deliverables"
       await agent.session.log(f"keeper: restored the turn-{self.good_turn} deliverables ({why})")

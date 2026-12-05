@@ -301,6 +301,10 @@ TOKEN_CEILING = int(os.environ.get("TOKEN_CEILING", "12000000") or 0)
 REBUILD_NUDGE_TURNS = int(os.environ.get("REBUILD_NUDGE_TURNS", "20") or 20)
 STALE_STOP_NUDGES = int(os.environ.get("STALE_STOP_NUDGES", "0") or 0)
 INLINE_NUDGE_COUNT = int(os.environ.get("INLINE_NUDGE_COUNT", "6") or 0)
+# After REBUILD_LOCK_NUDGES unanswered rebuild requests, reading sources is paused until the
+# deliverables change on disk (the focus lock lifts on any file write, which a model can satisfy
+# with a side file while it keeps re-reading). 0 turns it off; lean default 2 (~40 stale turns).
+REBUILD_LOCK_NUDGES = int(os.environ.get("REBUILD_LOCK_NUDGES", "2" if LEAN else "0") or 0)
 # Requirements review (harness/review.py): a tool-free call compares the task with a digest of the
 # deliverables on disk at the first build, after rebuilds (at most every REVIEW_EVERY turns) and at
 # the first finish per build. On by default in lean mode (full mode has its own auditors).

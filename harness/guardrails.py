@@ -387,6 +387,7 @@ class Guardrails:
       args: dict[str, Any],
       *,
       gate_read_only: bool,
+      rebuild_lock: bool = False,
       turn_count: int,
       max_turns: int,
       missing_now: list[str],
@@ -405,6 +406,9 @@ class Guardrails:
        run_auditor and reading the agent's own files / vault ledgers stay open.
     2. Anti-loop guards: identical rewrite without running, the same call three times, and the
        same file change a third time within the last TOGGLE_WINDOW edits (toggling).
+    1b. Rebuild lock (`rebuild_lock`): engaged after repeated unanswered rebuild requests; released
+       only when the deliverables change on disk. Same allow-list as the focus lock, minus
+       inline code (re-extracting in python - <<EOF is exactly the loop it stops).
     3. run_auditor needs deliverables on disk.
     4. A shell `rm` of code or prose the agent wrote is refused once (send it again to confirm).
     The workflow engine never blocks; there is no scratch-script lock.
@@ -424,6 +428,24 @@ class Guardrails:
           f" disk ({', '.join(missing_now)}). Build them first.",
           "auditor_missing_deliverables",
       )
+
+    if rebuild_lock:
+      allowed = name in ("write_file", "write_docx", "edit_file", "load_skill", "run_auditor")
+      if name in ("read_file", "view_image") and isinstance(args, dict):
+        resolved = path_resolver(str(args.get("path", "")))
+        allowed = resolved in wrote_files or resolved in _VAULT_LEDGER_PATHS
+      elif name == "bash":
+        allowed = bool(_GATE_ALLOW_BASH_RE.search(str((args or {}).get("command") or "")))
+      if not allowed:
+        return (
+            False,
+            f"BLOCKED (rebuild lock): `{name}` reads or re-derives inputs, and that is paused until the"
+            " deliverables change on disk: several rebuild requests went unanswered. Put what you"
+            " have worked out into the build scripts and run the builder (python3 <script>.py), or"
+            " finish if the deliverables are final. Writing a side file does not lift this lock;"
+            " rebuilding the deliverables does.",
+            "rebuild_lock",
+        )
 
     if gate_read_only:
       allowed = name in ("write_file", "write_docx", "edit_file", "vault_tag", "load_skill",

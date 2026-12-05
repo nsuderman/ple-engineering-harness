@@ -17,6 +17,10 @@ So under this rule:
     builds a skeleton first and reads for a long time before the real build is still working
     (Flash did exactly that and an earlier stale-stop cut it off at turn 56). STALE_STOP_NUDGES > 0
     stops a run after that many ignored requests; the default 0 never does;
+  * after REBUILD_LOCK_NUDGES unanswered requests, the rebuild lock pauses reading sources until
+    the deliverables change on disk (rebuild_locked; enforced by the guardrails). A side file does
+    not lift it: a model under the focus lock wrote one ("which also lifts the lock") and went back
+    to re-reading documents for 80 more turns with a turn-17 package on disk;
   * a finish while the deliverables are that stale is refused once, with the same request;
   * calculations done in one-off inline commands (python -c, python - <<EOF) after the package
     exists are counted; every INLINE_NUDGE_COUNT of them without a rebuild bring a request to move
@@ -39,8 +43,9 @@ class ProgressStop:
   """Per-run state for the progress rule."""
 
   def __init__(self, token_ceiling: int, rebuild_nudge_turns: int, stale_stop_nudges: int = 0,
-               inline_nudge_count: int = 6) -> None:
+               inline_nudge_count: int = 6, rebuild_lock_nudges: int = 0) -> None:
     self.token_ceiling = token_ceiling
+    self.rebuild_lock_nudges = rebuild_lock_nudges
     self.inline_nudge_count = inline_nudge_count
     self.inline_since_build = 0
     self.inline_nudged_at = 0
@@ -71,6 +76,10 @@ class ProgressStop:
     """Counts one-off inline calculation commands run since the package was last built."""
     if self.built_fp and count > 0:
       self.inline_since_build += count
+
+  def rebuild_locked(self) -> bool:
+    """True once REBUILD_LOCK_NUDGES rebuild requests went unanswered; a rebuild clears it."""
+    return bool(self.rebuild_lock_nudges and self.built_fp and self.nudges >= self.rebuild_lock_nudges)
 
   def stale_for(self, turn: int) -> int:
     return turn - self.built_turn if self.built_fp else 0
@@ -116,6 +125,11 @@ class ProgressStop:
       self.nudges += 1
       self.last_nudge_turn = turn
       notes.append(self.rebuild_message(turn, closing=False))
+      if self.rebuild_locked():
+        notes.append(
+            "[REBUILD LOCK — reading source documents is paused until the deliverables change on disk."
+            " Put what you have worked out into the build scripts and run the builder now (or finish"
+            " if they are final). Writing a side file does not lift this lock; rebuilding does.]")
     elif (self.inline_nudge_count > 0 and stale
           and self.inline_since_build - self.inline_nudged_at >= self.inline_nudge_count):
       self.inline_nudged_at = self.inline_since_build

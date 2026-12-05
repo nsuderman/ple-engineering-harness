@@ -76,6 +76,7 @@ from harness.config import (
     LEAN_BUILD_EVERY,
     PROGRESS_STOP,
     REBUILD_NUDGE_TURNS,
+    REBUILD_LOCK_NUDGES,
     STALE_STOP_NUDGES,
     INLINE_NUDGE_COUNT,
     REQ_REVIEW,
@@ -212,7 +213,8 @@ class Agent:
     self.lean_build_nudged_at: int = 0
     # Time-based run length (see config: HARD_MAX_TURNS / TURN_EXTENSION).
     self.turn_budget: int = STOP_BACKSTOP_TURNS if PROGRESS_STOP else MAX_TURNS
-    self.stopper = ProgressStop(TOKEN_CEILING, REBUILD_NUDGE_TURNS, STALE_STOP_NUDGES, INLINE_NUDGE_COUNT)
+    self.stopper = ProgressStop(TOKEN_CEILING, REBUILD_NUDGE_TURNS, STALE_STOP_NUDGES, INLINE_NUDGE_COUNT,
+                                REBUILD_LOCK_NUDGES)
     self.reviewer = review_mod.RequirementsReview()
     self._deliv_fp = ""
     self.budget_extensions: int = 0
@@ -784,7 +786,8 @@ class Agent:
         if action == "note":
           if "REBUILD OR FINISH" in msg:
             await self.telemetry.emit("rebuild_nudge", turn=self.turn_count,
-                                      built_turn=self.stopper.built_turn, nudge=self.stopper.nudges)
+                                      built_turn=self.stopper.built_turn, nudge=self.stopper.nudges,
+                                      locked=self.stopper.rebuild_locked())
           if "SAVE YOUR CALCULATIONS" in msg:
             await self.telemetry.emit("inline_nudge", turn=self.turn_count,
                                       inline=self.stopper.inline_since_build)
@@ -1348,6 +1351,7 @@ class Agent:
           name,
           args,
           gate_read_only=self.gate_read_only,
+          rebuild_lock=PROGRESS_STOP and self.stopper.rebuild_locked(),
           turn_count=self.turn_count,
           max_turns=self.turn_budget,
           missing_now=missing_now,

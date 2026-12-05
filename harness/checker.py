@@ -115,7 +115,7 @@ async def run_checker(session: Any, project_dir: str, timeout: int = CHECKER_TIM
 
 # Runs in the task container. Checks each deliverable against its file format's own schema with
 # whatever validator the container already has, chosen by file extension only: IFC models with
-# ifcopenshell.validate, JSON with json.load, Office files and archives with zipfile. A format
+# ifcopenshell.validate (attributes and the schema's EXPRESS WHERE rules), JSON with json.load, Office files and archives with zipfile. A format
 # whose validator is not installed is skipped. Prints one JSON object {path: [problems]}.
 _FORMAT_PY = r'''
 import io, json, os, sys, tempfile, zipfile
@@ -131,9 +131,13 @@ def ifc_problems(path):
         return [f"does not open as IFC: {e}"[:300]]
     log = ifcopenshell.validate.json_logger()
     try:
-        ifcopenshell.validate.validate(f, log)
+        ifcopenshell.validate.validate(f, log, express_rules=True)  # attribute types and the schema's WHERE rules
     except Exception as e:
-        return [f"schema validation crashed: {e}"[:300]]
+        try:  # older validators without the rule engine: attribute-level checks only
+            log = ifcopenshell.validate.json_logger()
+            ifcopenshell.validate.validate(f, log)
+        except Exception:
+            return [f"schema validation crashed: {e}"[:300]]
     errs = [s for s in log.statements if s.get("level", "error") == "error"]
     if not errs:
         return []

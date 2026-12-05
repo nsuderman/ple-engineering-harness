@@ -943,6 +943,15 @@ class Agent:
     prev = self.checker_state
     self.checker_state = res
     if not res.get("exists"):
+      # No model-written checker: still keep the deliverables while they all exist (and pass the
+      # format check, else a format-only result exists above), so a later rebuild that loses
+      # content is caught and undone at exit. Overnight iteration 2: heat wrote no checker, and a
+      # rebuild replaced a 2.6 kB register and 1.4 kB design basis with 100- and 27-byte stubs.
+      if expected and not await self.missing_deliverables():
+        warn = await self.keeper.after_check(self, expected, True)
+        if not warn:
+          await checkpoint.save_package(self, "nochk")  # development only (HARNESS_CHECKPOINT=1)
+        return warn
       return ""
     await self.telemetry.emit(
         "checker", turn=self.turn_count, passed=bool(res.get("passed")),
@@ -2031,8 +2040,10 @@ async def solve(session: taskbridge.Session) -> str:
     answer = await agent.run()
   finally:
     try:
+      # without a checker only hard losses (missing files or members, lost rows) restore
       if await agent.keeper.at_exit(agent, agent.expected_deliverables(),
-                                    bool(agent.checker_state.get("passed"))):
+                                    bool(agent.checker_state.get("passed"))
+                                    or not agent.checker_state.get("exists")):
         agent.restored_turn = agent.keeper.good_turn
     except Exception as exc:  # pylint: disable=broad-except
       await agent.session.log(f"keeper: exit check failed: {exc!r}"[:300])

@@ -6,7 +6,8 @@ pass (it checks format, not coverage), and the grader then scores the poorer ver
 
 So each time the checker passes, the deliverables are measured by file format (rows of a CSV
 or worksheet, paragraphs of a document, lines of text, members of an archive) and copied to
-/tmp/_ple_keep/good/. A later check that finds a deliverable well below that measure warns
+/tmp/_ple_keep/good/ (with no model-written checker: each time the deliverables all exist and
+pass the format check; then only hard losses restore at exit). A later check that finds a deliverable well below that measure warns
 the model with the numbers. At exit, if the deliverables on disk are missing, fail the checker
 or have lost content, the kept copy is put back.
 """

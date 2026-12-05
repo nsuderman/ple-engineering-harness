@@ -118,8 +118,46 @@ async def run_checker(session: Any, project_dir: str, timeout: int = CHECKER_TIM
 # ifcopenshell.validate (attributes and the schema's EXPRESS WHERE rules), JSON with json.load, Office files and archives with zipfile. A format
 # whose validator is not installed is skipped. Prints one JSON object {path: [problems]}.
 _FORMAT_PY = r'''
-import io, json, os, sys, tempfile, zipfile
+import io, json, os, re, sys, tempfile, zipfile
 from collections import Counter
+# Placeholder content: graders score what is in a deliverable, and a stub passes every format check
+# (overnight iterations 2 and 3: heat shipped "(placeholder - being completed)" as its design basis
+# and a one-row register; both runs scored 0, against 0.19 with real content).
+PLACEHOLDER_RE = re.compile(r"\b(placeholder|lorem ipsum|to be (?:completed|determined|confirmed|added)|being completed"
+                            r"|not yet (?:computed|available|written)|TBD|TODO|dummy|stub)\b", re.I)
+SHORT_TEXT = 1500  # a placeholder phrase only counts in a short document
+def stub_problems(name, raw):
+    n = name.lower()
+    try:
+        if n.endswith((".csv", ".tsv", ".md", ".txt")):
+            text = raw.decode("utf-8", "replace")
+        elif n.endswith(".docx"):
+            xml = zipfile.ZipFile(io.BytesIO(raw)).read("word/document.xml").decode("utf-8", "replace")
+            text = "\n".join(re.sub(r"<[^>]+>", "", p) for p in re.split(r"</w:p>", xml))
+        elif n.endswith((".xlsx", ".xlsm")):
+            z = zipfile.ZipFile(io.BytesIO(raw))
+            sheets = [m for m in z.namelist() if m.startswith("xl/worksheets/sheet") and m.endswith(".xml")]
+            rows = [len(re.findall(r"<row[ >]", z.read(m).decode("utf-8", "replace"))) for m in sheets]
+            if sheets and max(rows) <= 1:
+                return ["no data rows below the header in any sheet: it looks like a placeholder"]
+            return []
+        else:
+            return []
+    except Exception:
+        return []
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    if n.endswith((".csv", ".tsv")):
+        if len(lines) <= 1:
+            return ["a header and no data rows: it looks like a placeholder"]
+    else:
+        body = "".join(ln for ln in lines if not ln.lstrip().startswith("#")).strip()
+        if len(body) < 40:
+            return [f"almost no text ({len(body)} characters besides headings): it looks like a placeholder"]
+    m = PLACEHOLDER_RE.search(text)
+    if m and len(text) < SHORT_TEXT:
+        return [f"short ({len(text)} characters) and contains {m.group(0)!r}: it looks like a placeholder;"
+                " it is graded on its content"]
+    return []
 def ifc_problems(path):
     try:
         import ifcopenshell, ifcopenshell.validate
@@ -187,12 +225,19 @@ for p in paths:
 out = {}
 for f in files:
     probs = check(f, f)
+    if not probs:
+        try:
+            probs += stub_problems(f, open(f, "rb").read())
+        except Exception:
+            pass
     if f.lower().endswith(".zip") and not probs:
         try:
             z = zipfile.ZipFile(f)
             for m in z.namelist()[:200]:
                 if not m.endswith("/") and m.lower().endswith((".ifc", ".json", ".xlsx", ".xlsm", ".docx", ".pptx")):
                     probs += [f"member {m}: {x}" for x in check(m, z.read(m))]
+                if not m.endswith("/"):
+                    probs += [f"member {m}: {x}" for x in stub_problems(m, z.read(m))]
         except Exception:
             pass
     if probs:

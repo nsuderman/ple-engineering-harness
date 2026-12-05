@@ -838,7 +838,8 @@ class LLMRuntime:
     effort = dict(self.effort)
     if light and effort.get("reasoning_effort") not in (None, "minimal", "low"):
       effort["reasoning_effort"] = "low"
-    reasoning_cap = 0 if use_no_think else (MAX_REASONING_CHARS // 2 if light else MAX_REASONING_CHARS)
+    # light thinking lowers the effort only: a halved cap cut real work and caused most re-caps
+    reasoning_cap = 0 if use_no_think else MAX_REASONING_CHARS
     reply = Reply()
     t0 = time.monotonic()
 

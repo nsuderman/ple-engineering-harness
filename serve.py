@@ -142,6 +142,25 @@ _IMAGE_ERROR_RE = re.compile(
     r"image|vision|multimodal|multi-modal|mime|media|inline_?data|base64|image_url", re.I)
 
 
+CUT_REASONING_KEEP = 4000  # chars of a cut-off reasoning carried into the retry turn
+
+
+def cut_reasoning_note(reasoning: str, keep: int = CUT_REASONING_KEEP) -> str:
+  """The end of a reasoning that hit its cap, for the retry turn (which runs without thinking).
+
+  The cut reasoning is real work (values read off drawings, a plan); without it the retry acts
+  cold. Returns "" when there is nothing to carry."""
+  r = (reasoning or "").strip()
+  if not r:
+    return ""
+  tail = r[-keep:]
+  if len(r) > keep:
+    nl = tail.find("\n")
+    tail = "…" + (tail[nl + 1:] if 0 <= nl < 400 else tail)
+  return ("\n\nYour reasoning before the cut ended like this; act on it, do not redo it:\n"
+          "<<<REASONING\n" + tail + "\nREASONING>>>")
+
+
 class Agent:
   """Coordinates the Lead Architect loop, tools, vault, sub-agents, and audits."""
 
@@ -599,7 +618,7 @@ class Agent:
                   " concrete tool call (`write_file`, `edit_file`, `bash`, or"
                   " `parallel_workers`) now (split large scripts into modular"
                   " files if needed)."
-              ),
+              ) + cut_reasoning_note(reply.reasoning),
           })
           continue
         if visible(reply.text) and reply.finish == "length":

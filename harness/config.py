@@ -263,11 +263,17 @@ RESPONSES_ONLY = re.compile(
 )
 CACHE_MARK = "claude" in MODEL.lower()
 # HARNESS_MODE=lean: one agent, standard tools, the deliverable checker, stop-when-done and the
-# regression guard; no 4-step workflow, vault briefs, auditor or parallel workers, and an earlier
-# compaction point. Each piece can still be forced back on with its own variable.
+# regression guard; no 4-step workflow, vault briefs, auditor or parallel workers. Each piece can
+# still be forced back on with its own variable. Compaction at 48k (lean v1) made the model re-read
+# the source documents after every cut (three cuts by turn 78 on heat-rejection), so lean compacts
+# at 96k. Without the workflow's draft step nothing asked for a first build: lean v1 explored for
+# 58 turns before its first deliverable, so from LEAN_BUILD_BY_TURN on, while a deliverable is
+# missing, the turn note asks for a first complete version (every LEAN_BUILD_EVERY turns).
 HARNESS_MODE = os.environ.get("HARNESS_MODE", "full").strip().lower() or "full"
 LEAN = HARNESS_MODE == "lean"
-COMPACT_AT_TOKENS = int(os.environ.get("COMPACT_AT_TOKENS", "48000" if LEAN else "150000"))
+COMPACT_AT_TOKENS = int(os.environ.get("COMPACT_AT_TOKENS", "96000" if LEAN else "150000"))
+LEAN_BUILD_BY_TURN = int(os.environ.get("LEAN_BUILD_BY_TURN", "20"))
+LEAN_BUILD_EVERY = 8
 TOOL_RESULT_CHARS = 30_000
 TOOL_SPILL_CHARS = 30_000
 DIRECT_MCP_CHARS = 40_000

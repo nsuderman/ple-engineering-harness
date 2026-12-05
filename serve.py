@@ -69,6 +69,8 @@ from harness.config import (
     KEEP_FULL_TOOL_RESULTS,
     KEEP_RECENT_RESULTS,
     LEAN,
+    LEAN_BUILD_BY_TURN,
+    LEAN_BUILD_EVERY,
     LIGHT_THINK_TURNS,
     MAX_TOOLS,
     MAX_TURNS,
@@ -196,6 +198,7 @@ class Agent:
     self.keeper = Keeper()
     self.restored_turn: int = 0
     self.audit_extensions: int = 0
+    self.lean_build_nudged_at: int = 0
     # Time-based run length (see config: HARD_MAX_TURNS / TURN_EXTENSION).
     self.turn_budget: int = MAX_TURNS
     self.budget_extensions: int = 0
@@ -650,6 +653,16 @@ class Agent:
       self.messages[-1]["content"] += f"\n[{budget}]"
       missing_now = await self.missing_deliverables()
       expected = self.expected_deliverables()
+      if (LEAN and missing_now and self.turn_count >= LEAN_BUILD_BY_TURN
+          and (not self.lean_build_nudged_at
+               or self.turn_count - self.lean_build_nudged_at >= LEAN_BUILD_EVERY)):
+        self.lean_build_nudged_at = self.turn_count
+        await self.telemetry.emit("build_nudge", turn=self.turn_count, missing=len(missing_now))
+        self.messages[-1]["content"] += (
+            f"\n[BUILD NOW — turn {self.turn_count}, and these deliverables do not exist yet: "
+            + ", ".join(missing_now[:8]) + ". You have read enough for a first version: write the"
+            " build script and run it now, so every deliverable exists with your best current"
+            " values. Read further only for a specific gap, after they all exist.]")
       if expected and not missing_now:
         deliv_fp = await auditor.deliverables_fingerprint(self.session, expected)
         deliv_changed = bool(deliv_fp) and (

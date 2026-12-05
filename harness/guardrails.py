@@ -85,6 +85,13 @@ _GATE_ALLOW_INLINE_RE = re.compile(r"\bpython\d*\s+(?:-c\b|-\s*<<)", re.I)
 # reading it costs turns and context (seen: a model grepping llm_audit.jsonl for hints).
 HARNESS_LOGS_RE = re.compile(r"\b(?:llm_audit|harness_events)\.jsonl\b")
 
+# A shell command that changes files in place. Running the identical one a third time only makes
+# sense if something keeps undoing it (overnight iteration 3: wind applied and reverted the same
+# unit conversion 42 times over turns 47-132, more than half of its run).
+_MUTATING_BASH_RE = re.compile(r"\bsed\s+-i|\.write\(|\bcat\s*>|\btee\b|\bperl\s+-pi", re.I)
+TOGGLE_WINDOW = 16  # recent file-changing calls remembered (not cleared by file progress)
+TOGGLE_LIMIT = 2  # identical file-changing calls allowed in the window
+
 _AUTHORED_EXTS = (".py", ".md", ".txt", ".sh", ".js", ".ts", ".tex", ".r", ".jl", ".m")
 _SHELL_SPLIT_RE = re.compile(r"&&|\|\||[;|\n]")
 
@@ -129,6 +136,7 @@ class Guardrails:
   def __init__(self) -> None:
     self._baseline: dict[str, Any] = {}
     self._delete_confirm = ""
+    self._edits: collections.deque[tuple[str, str]] = collections.deque(maxlen=TOGGLE_WINDOW)
 
   def expected_deliverables(self, instruction: str, workdir: str = "") -> list[str]:
     """Extracts the deliverables the task prompt asks for, as absolute paths.
@@ -395,7 +403,8 @@ class Guardrails:
        (raw-source read_file, vault_search, parallel_workers, read-only bash) is refused with
        one consistent message; writing, running scripts, clause_search, vault_tag, load_skill,
        run_auditor and reading the agent's own files / vault ledgers stay open.
-    2. Anti-loop guards: identical rewrite without running, the same call three times.
+    2. Anti-loop guards: identical rewrite without running, the same call three times, and the
+       same file change a third time within the last TOGGLE_WINDOW edits (toggling).
     3. run_auditor needs deliverables on disk.
     4. A shell `rm` of code or prose the agent wrote is refused once (send it again to confirm).
     The workflow engine never blocks; there is no scratch-script lock.
@@ -481,10 +490,34 @@ class Guardrails:
       sig = ("view_image", json.dumps([path_resolver(str(args.get("path", ""))), args.get("page"),
                                        args.get("region")], default=str))
     elif name == "bash" and isinstance(args, dict):
-      sig = ("bash", " ".join(str(args.get("command", "")).split())[:200])
+      # the whole command: two edits that share a long prefix are different calls
+      full = " ".join(str(args.get("command", "")).split())
+      sig = ("bash", full[:120] + "#" + hashlib.sha1(full.encode("utf-8", "replace")).hexdigest()[:12])
     elif name in ("vault_search", "clause_search") and isinstance(args, dict):
       sig = (name, json.dumps({k: args.get(k) for k in sorted(args)}, sort_keys=True,
                               default=str)[:300])
+    edit_sig: tuple[str, str] | None = None
+    if name == "bash" and sig is not None and _MUTATING_BASH_RE.search(str((args or {}).get("command", ""))):
+      edit_sig = sig
+    elif name == "edit_file" and isinstance(args, dict):
+      edit_sig = ("edit_file", hashlib.sha1(json.dumps(
+          [path_resolver(str(args.get("path", ""))), args.get("old_text"), args.get("new_text")],
+          default=str).encode("utf-8", "replace")).hexdigest())
+    if edit_sig is not None:
+      if sum(1 for x in self._edits if x == edit_sig) >= TOGGLE_LIMIT:
+        others = collections.Counter(x for x in self._edits if x != edit_sig)
+        other = next((x for x, n in others.most_common(1) if n >= TOGGLE_LIMIT), None)
+        other_txt = (f" It alternates with another edit you also keep re-applying: `{other[1][:120]}`."
+                     if other and other[0] == "bash" else "")
+        return (
+            False,
+            f"BLOCKED (toggling): you have already made this exact file change {TOGGLE_LIMIT} times"
+            f" in your last {TOGGLE_WINDOW} edits, so something keeps undoing it." + other_txt +
+            " Stop switching between versions: settle the question once (a small test that tells"
+            " the versions apart, or the governing clause), keep the version that wins, note why"
+            " in a comment, and move on to the next part of the work.",
+            "toggle_edit",
+        )
     if sig is not None:
       if sum(1 for x in recent_actions if x == sig) >= 2:
         return (
@@ -494,6 +527,8 @@ class Guardrails:
             "duplicate_action",
         )
       recent_actions.append(sig)
+    if edit_sig is not None:  # recorded only when the call runs
+      self._edits.append(edit_sig)
     return True, None, None
 
   def pacing_notices(

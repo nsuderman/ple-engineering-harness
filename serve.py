@@ -43,6 +43,7 @@ from harness import fulltext
 from harness import images
 from harness import checkpoint
 from harness.keeper import Keeper
+from harness.stop_rule import ProgressStop
 from harness.agents import (
     MCP_CATALOG,
     MCP_DIRECT,
@@ -51,6 +52,7 @@ from harness.agents import (
     WORKFLOW_CALC,
     WORKFLOW_DOCUMENT,
     WORKFLOW_LEAN,
+    PROGRESS_TIME_LINE,
     format_env_packages,
 )
 from harness.config import (
@@ -71,6 +73,12 @@ from harness.config import (
     LEAN,
     LEAN_BUILD_BY_TURN,
     LEAN_BUILD_EVERY,
+    PROGRESS_STOP,
+    REBUILD_NUDGE_TURNS,
+    STALE_STOP_TURNS,
+    STOP_BACKSTOP_TURNS,
+    STOP_RULE,
+    TOKEN_CEILING,
     LIGHT_THINK_TURNS,
     MAX_TOOLS,
     MAX_TURNS,
@@ -200,7 +208,8 @@ class Agent:
     self.audit_extensions: int = 0
     self.lean_build_nudged_at: int = 0
     # Time-based run length (see config: HARD_MAX_TURNS / TURN_EXTENSION).
-    self.turn_budget: int = MAX_TURNS
+    self.turn_budget: int = STOP_BACKSTOP_TURNS if PROGRESS_STOP else MAX_TURNS
+    self.stopper = ProgressStop(TOKEN_CEILING, REBUILD_NUDGE_TURNS, STALE_STOP_TURNS)
     self.budget_extensions: int = 0
     self.run_start_left: float | None = None
     self.first_draft_notices: int = 0
@@ -400,23 +409,24 @@ class Agent:
       env_pkg_text = format_env_packages(
           self.installed_packages, self.missing_packages
       )
+      system_text = SYSTEM.format(
+          workdir=self.project_dir,
+          mcp=mcp,
+          minutes=int(left / 60) if left else "unlimited",
+          env_packages=env_pkg_text,
+          worker_tools=", parallel_workers" if PARALLEL_WORKERS else "",
+          image_tools=", view_image" if self.vision else "",
+          audit_tool="" if LEAN else ", and run_auditor",
+          workflow_block=(
+              WORKFLOW_LEAN if LEAN
+              else WORKFLOW_DOCUMENT if self.task_mode == "document" else WORKFLOW_CALC
+          ),
+      )
+      if PROGRESS_STOP:
+        system_text = re.sub(r"^- You have about .* minutes in total\..*$",
+                             lambda _: PROGRESS_TIME_LINE, system_text, count=1, flags=re.M)
       self.messages = [
-          {
-              "role": "system",
-              "content": SYSTEM.format(
-                  workdir=self.project_dir,
-                  mcp=mcp,
-                  minutes=int(left / 60) if left else "unlimited",
-                  env_packages=env_pkg_text,
-                  worker_tools=", parallel_workers" if PARALLEL_WORKERS else "",
-                  image_tools=", view_image" if self.vision else "",
-                  audit_tool="" if LEAN else ", and run_auditor",
-                  workflow_block=(
-                      WORKFLOW_LEAN if LEAN
-                      else WORKFLOW_DOCUMENT if self.task_mode == "document" else WORKFLOW_CALC
-                  ),
-              ),
-          },
+          {"role": "system", "content": system_text},
           {"role": "user", "content": initial_user},
       ]
       self.last_disk_fp = await self.guardrails.workspace_fingerprint(
@@ -435,6 +445,8 @@ class Agent:
           expected=self.expected_deliverables(),
           task_mode=self.task_mode,
           harness_mode="lean" if LEAN else "full",
+          stop_rule=STOP_RULE,
+          token_ceiling=TOKEN_CEILING if PROGRESS_STOP else 0,
           parallel_workers=PARALLEL_WORKERS,
       )
 
@@ -591,6 +603,13 @@ class Agent:
           })
           continue
         if visible(reply.text) or nudges >= 2:
+          stale_msg = self.stopper.finish_gate(self.turn_count) if PROGRESS_STOP else ""
+          if stale_msg:
+            nudges = 0
+            await self.telemetry.emit("finish_gate_stale", turn=self.turn_count,
+                                      built_turn=self.stopper.built_turn)
+            self.messages.append({"role": "user", "content": stale_msg})
+            continue
           accepted, feedback = await auditor.run_pre_finish_review(
               self, text, left
           )
@@ -655,9 +674,12 @@ class Agent:
             self.recent_actions.clear()
 
       left = self.session.time_left()
-      budget = f"Turn {self.turn_count}/{self.turn_budget}"
-      if left is not None:
-        budget += f" | {int(left // 60)} min left"
+      if PROGRESS_STOP:  # no turn or time pacing: tokens and progress only
+        budget = self.stopper.turn_note(self.turn_count, None, self.llm)
+      else:
+        budget = f"Turn {self.turn_count}/{self.turn_budget}"
+        if left is not None:
+          budget += f" | {int(left // 60)} min left"
       self.messages[-1]["content"] += f"\n[{budget}]"
       missing_now = await self.missing_deliverables()
       expected = self.expected_deliverables()
@@ -673,6 +695,7 @@ class Agent:
             " values. Read further only for a specific gap, after they all exist.]")
       if expected and not missing_now:
         deliv_fp = await auditor.deliverables_fingerprint(self.session, expected)
+        self.stopper.note_deliverables(self.turn_count, deliv_fp)
         deliv_changed = bool(deliv_fp) and (
             deliv_fp != self._last_inspected_deliv_fp
         )
@@ -740,6 +763,22 @@ class Agent:
       checker_note = await self.maybe_run_checker(expected)
       if checker_note:
         self.messages[-1]["content"] += f"\n{checker_note}"
+      if PROGRESS_STOP:
+        action, msg = self.stopper.after_turn(self.turn_count, self.llm,
+                                              bool(expected) and not missing_now)
+        if action == "note":
+          if "REBUILD OR FINISH" in msg:
+            await self.telemetry.emit("rebuild_nudge", turn=self.turn_count,
+                                      built_turn=self.stopper.built_turn)
+          self.messages[-1]["content"] += f"\n{msg}"
+        elif action:
+          await self.session.log(f"stop: {msg}")
+          await self.telemetry.emit(
+              "stop", reason="token_ceiling" if action == "stop_tokens" else "stale",
+              turn=self.turn_count, phase=self.current_phase, wrote_count=len(self.wrote_files),
+              turns_since_write=self.turns_since_write, tokens=self.stopper.tokens(self.llm),
+              built_turn=self.stopper.built_turn)
+          return await self.finish(msg)
       workflow_note = await self.workflow.sync_after_turn(
           self.session,
           self.project_dir,
@@ -821,10 +860,11 @@ class Agent:
           self.expected_deliverables(),
           self.turns_since_write,
           elapsed_frac=(
-              None if (left is None or not self.run_start_left)
+              0.0 if PROGRESS_STOP  # no halfway / final-stretch milestones under the progress rule
+              else None if (left is None or not self.run_start_left)
               else max(0.0, 1.0 - left / self.run_start_left)
           ),
-          minutes_left=None if left is None else left / 60,
+          minutes_left=None if (left is None or PROGRESS_STOP) else left / 60,
       )
       if gate_update is not None:
         if gate_update and not self.gate_read_only:
@@ -938,6 +978,8 @@ class Agent:
     Returns:
       True if the budget was extended and the run should continue.
     """
+    if PROGRESS_STOP:  # the backstop is a safety net, not a budget to extend
+      return False
     left = self.session.time_left()
     if left is None:  # no deadline: keep the fixed budget so the run ends
       return False

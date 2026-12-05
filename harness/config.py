@@ -289,6 +289,17 @@ FINISH_MARGIN_SEC = 180
 HARD_MAX_TURNS = int(os.environ.get("HARD_MAX_TURNS", "0") or 0)
 TURN_EXTENSION = int(os.environ.get("TURN_EXTENSION", "0") or 0)
 MIN_EXTEND_SEC = int(os.environ.get("MIN_EXTEND_SEC", "300") or 300)
+# STOP_RULE=progress (lean default): no turn budget. The model finishes when done (checks still
+# required); cost is bounded by TOKEN_CEILING (prompt + completion tokens); once the deliverables
+# exist, REBUILD_NUDGE_TURNS without a rebuild asks for one (or a finish), and STALE_STOP_TURNS more
+# stops the run. STOP_BACKSTOP_TURNS (or HARD_MAX_TURNS when set) is a safety net only. See
+# harness/stop_rule.py. STOP_RULE=turns keeps the turn budget (full-mode default).
+STOP_RULE = (os.environ.get("STOP_RULE") or ("progress" if LEAN else "turns")).strip().lower()
+PROGRESS_STOP = STOP_RULE == "progress"
+TOKEN_CEILING = int(os.environ.get("TOKEN_CEILING", "12000000") or 0)
+REBUILD_NUDGE_TURNS = int(os.environ.get("REBUILD_NUDGE_TURNS", "20") or 20)
+STALE_STOP_TURNS = int(os.environ.get("STALE_STOP_TURNS", "20") or 20)
+STOP_BACKSTOP_TURNS = HARD_MAX_TURNS or int(os.environ.get("STOP_BACKSTOP_TURNS", "400") or 400)
 # Local testing only: end the run after this many seconds (0 = use the task's real limit), so every
 # time-based rule (first draft, budget extension, finish margin, safety net) is exercised in a short
 # run. Never set it in ple-harness/submission.yaml.

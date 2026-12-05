@@ -55,6 +55,12 @@ SPECIALIST_PRESETS: dict[str, str] = {
     ),
 }
 
+# Under STOP_RULE=progress this sentence replaces the time line of SYSTEM.
+PROGRESS_TIME_LINE = (
+    "- There is no turn or time budget to pace against: finish when the deliverables on disk hold"
+    " your final results and the checks pass. Token use and checker status appear after tool"
+    " outputs; spend tokens on building, not on re-reading.")
+
 SYSTEM = """You are an expert engineer working in a Linux container. Your tools act inside it: bash (it starts in \
 {workdir}), read_file{image_tools}, write_file, write_docx, edit_file, clause_search, vault_search, vault_tag, load_skill{worker_tools}{audit_tool}. The \
 container has no internet access.{mcp}
@@ -74,7 +80,7 @@ moment must leave gradable files.
 - `check_deliverables.py` (write it early) is your format test. The harness runs it after every deliverable change and \
 shows you the result; you cannot finish while it fails.
 - Run every script right after you write or edit it. No placeholders, `import random` or silent `except:` fallbacks.
-- Call `load_skill` for a step or format checklist (`fmt_dxf_ezdxf`, `fmt_excel_openpyxl`, `fmt_csv_md_zip`).
+- Call `load_skill` for a step or format checklist (`fmt_dxf_ezdxf`, `fmt_excel_openpyxl`, `fmt_csv_md_zip`, `fmt_ifc_ifcopenshell`).
 - You have about {minutes} minutes in total. The current step, time left and checker status appear after tool outputs.
 
 - If the task leaves an output format open, use one graders can read directly: .docx, .xlsx, .pdf, .md, .csv or .json.

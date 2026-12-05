@@ -321,6 +321,13 @@ BOARD_EVERY = int(os.environ.get("BOARD_EVERY", "10" if LEAN else "0") or 0)
 # 150-turn cap, about a minute a turn. 0 = off.
 FINISH_GRACE_TURNS = int(os.environ.get("FINISH_GRACE_TURNS", "6" if LEAN else "0") or 0)
 DONE_PARTIAL_FRAC = float(os.environ.get("DONE_PARTIAL_FRAC", "0.1") or 0)
+# T-055 binding board: while deliverables are missing, two boards in a row with the same MISSING
+# requirements (or nothing met) engage the build lock (reading sources paused until every deliverable
+# exists); with deliverables on disk, requirements MISSING on consecutive boards head the board as
+# STILL MISSING and a finish is refused once per board while they remain. Overnight it16 read and
+# viewed drawings for 30 turns with no deliverable through two build nudges and three boards; it13
+# rebuilt for 40 turns while the same items stayed MISSING on four boards. 0 = off.
+BOARD_LOCK = os.environ.get("BOARD_LOCK", "1" if LEAN else "0") not in ("0", "", "false", "no")
 STOP_BACKSTOP_TURNS = HARD_MAX_TURNS or int(os.environ.get("STOP_BACKSTOP_TURNS", "400") or 400)
 # Local testing only: end the run after this many seconds (0 = use the task's real limit), so every
 # time-based rule (first draft, budget extension, finish margin, safety net) is exercised in a short

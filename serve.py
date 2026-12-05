@@ -80,6 +80,7 @@ from harness.config import (
     STALE_STOP_NUDGES,
     INLINE_NUDGE_COUNT,
     REQ_REVIEW,
+    BOARD_LOCK,
     STOP_BACKSTOP_TURNS,
     STOP_RULE,
     TOKEN_CEILING,
@@ -238,6 +239,9 @@ class Agent:
                                 REBUILD_LOCK_NUDGES)
     self.reviewer = review_mod.RequirementsReview()
     self.done_rule = review_mod.DoneRule()
+    self.build_lock = False           # T-055
+    self.still_missing: list[str] = []
+    self._still_refused_at = 0
     self._deliv_fp = ""
     self._content_fp = ""      # what the deliverables say (auditor.deliverables_content_fingerprint)
     self._content_fp_of = ""   # the mtime fingerprint _content_fp was taken at
@@ -641,6 +645,16 @@ class Agent:
                                       built_turn=self.stopper.built_turn)
             self.messages.append({"role": "user", "content": stale_msg})
             continue
+          if (self.still_missing and self.reviewer.board_turn
+              and self._still_refused_at != self.reviewer.board_turn):
+            self._still_refused_at = self.reviewer.board_turn
+            nudges = 0
+            await self.telemetry.emit("still_missing_refusal", turn=self.turn_count,
+                                      items=len(self.still_missing))
+            self.messages.append({"role": "user", "content": review_mod.still_missing_message(
+                self.still_missing, self.turn_count).replace(
+                    "[STILL MISSING", "[FINISH REFUSED — STILL MISSING", 1)})
+            continue
           if REQ_REVIEW and not await self.missing_deliverables():
             exp_now = self.expected_deliverables()
             fp_now = await auditor.deliverables_fingerprint(self.session, exp_now)
@@ -723,6 +737,12 @@ class Agent:
       self.messages[-1]["content"] += f"\n[{budget}]"
       missing_now = await self.missing_deliverables()
       expected = self.expected_deliverables()
+      if self.build_lock and not missing_now:
+        self.build_lock = False
+        await self.telemetry.emit("build_lock_lifted", turn=self.turn_count)
+        self.messages[-1]["content"] += (
+            "\n[BUILD LOCK LIFTED — every deliverable exists on disk now. Reading is open again; refine"
+            " the deliverables against the requirements.]")
       if (LEAN and missing_now and self.turn_count >= LEAN_BUILD_BY_TURN
           and (not self.lean_build_nudged_at
                or self.turn_count - self.lean_build_nudged_at >= LEAN_BUILD_EVERY)):
@@ -859,7 +879,9 @@ class Agent:
           if done_msg:
             await self.telemetry.emit("done_signal", turn=self.turn_count,
                                       items=len(self.reviewer.board_items))
-          self.messages.append({"role": "user", "content": board + ("\n" + done_msg if done_msg else "")})
+          extra = await self.binding_board(missing_now)
+          self.messages.append({"role": "user", "content": board + "".join(
+              "\n" + m for m in (extra, done_msg) if m)})
       if self.done_rule.stop_due(self.turn_count):
         fp_now = self._content_fp or self._deliv_fp
         if missing_now or fp_now != self.done_rule.done_fp:
@@ -1158,6 +1180,25 @@ class Agent:
               " problem(s) that are not yet confirmed fixed.")
     return ""
 
+  async def binding_board(self, missing_now: list[str]) -> str:
+    """T-055: after a board, engage the build lock or name the requirements still missing ("" if neither)."""
+    if not BOARD_LOCK:
+      return ""
+    prev, now = self.reviewer.prev_items, self.reviewer.board_items
+    if missing_now:
+      self.still_missing = []
+      if not self.build_lock and review_mod.build_lock_due(prev, now, True):
+        self.build_lock = True
+        await self.telemetry.emit("build_lock", turn=self.turn_count, missing=len(missing_now))
+        return review_mod.BUILD_LOCK_MESSAGE.format(missing=", ".join(missing_now[:6]))
+      return ""
+    self.still_missing = review_mod.still_missing(prev, now)
+    if self.still_missing:
+      await self.telemetry.emit("still_missing", turn=self.turn_count, items=len(self.still_missing),
+                                first=self.still_missing[0][:200])
+      return review_mod.still_missing_message(self.still_missing, self.turn_count)
+    return ""
+
   def checks_ok(self, missing_now: list[str]) -> bool:
     """Every deliverable exists and neither the model's checker nor the format check fails."""
     st = self.checker_state or {}
@@ -1447,6 +1488,7 @@ class Agent:
           args,
           gate_read_only=self.gate_read_only,
           rebuild_lock=PROGRESS_STOP and self.stopper.rebuild_locked(),
+          build_lock=self.build_lock and bool(missing_now),
           turn_count=self.turn_count,
           max_turns=self.turn_budget,
           missing_now=missing_now,

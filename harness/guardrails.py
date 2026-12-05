@@ -393,6 +393,7 @@ class Guardrails:
       *,
       gate_read_only: bool,
       rebuild_lock: bool = False,
+      build_lock: bool = False,
       turn_count: int,
       max_turns: int,
       missing_now: list[str],
@@ -415,6 +416,9 @@ class Guardrails:
     1b. Rebuild lock (`rebuild_lock`): engaged after repeated unanswered rebuild requests; released
        only when the deliverables change on disk. Same allow-list as the focus lock, minus
        inline code (re-extracting in python - <<EOF is exactly the loop it stops).
+    1c. Build lock (`build_lock`, T-055): engaged when two progress boards in a row find no progress
+       while deliverables are missing; released when every deliverable exists. Same allow-list as
+       the rebuild lock.
     3. run_auditor needs deliverables on disk.
     4. A shell `rm` of code or prose the agent wrote is refused once (send it again to confirm).
     5. A write_file that shrinks a file the agent wrote (SHRINK_MIN_CHARS or more) to under
@@ -439,13 +443,22 @@ class Guardrails:
           "auditor_missing_deliverables",
       )
 
-    if rebuild_lock:
+    if rebuild_lock or build_lock:
       allowed = name in ("write_file", "write_docx", "edit_file", "load_skill", "run_auditor")
       if name in ("read_file", "view_image") and isinstance(args, dict):
         resolved = path_resolver(str(args.get("path", "")))
         allowed = resolved in wrote_files or resolved in _VAULT_LEDGER_PATHS
       elif name == "bash":
         allowed = bool(_GATE_ALLOW_BASH_RE.search(str((args or {}).get("command") or "")))
+      if not allowed and build_lock:
+        return (
+            False,
+            f"BLOCKED (build lock): `{name}` reads or re-derives inputs, and that is paused until every"
+            f" deliverable exists on disk (missing: {', '.join(missing_now[:6]) or 'none'}). Write the"
+            " build script from what you have already read and run it (python3 <script>.py) so each"
+            " deliverable exists in a simple, complete form; refine after that.",
+            "build_lock",
+        )
       if not allowed:
         return (
             False,

@@ -25,7 +25,7 @@ import json
 import re
 from typing import Any
 
-from harness.config import BOARD_EVERY, DONE_PARTIAL_FRAC, FINISH_GRACE_TURNS, REVIEW_EVERY, REVIEW_MAX
+from harness.config import BOARD_EVERY, BOARD_LOCK, DONE_PARTIAL_FRAC, FINISH_GRACE_TURNS, REVIEW_EVERY, REVIEW_MAX
 from harness.llm import visible
 
 DIGEST_LIMIT = 22_000  # characters of digest sent to the reviewer
@@ -243,6 +243,7 @@ class RequirementsReview:
     self.board_turn = 0
     self.board_count = 0
     self.board_items: list[tuple[str, str]] = []
+    self.prev_items: list[tuple[str, str]] = []
 
   def due(self, turn: int, fingerprint: str) -> bool:
     """After a build: the first one, or a changed one at least REVIEW_EVERY turns after the last review."""
@@ -282,6 +283,8 @@ class RequirementsReview:
     """One progress-board call; returns the message for the model ("" if none)."""
     self.board_turn = agent.turn_count
     self.board_count += 1
+    if self.board_items:
+      self.prev_items = self.board_items
     self.board_items = []
     d = await digest(agent.session, expected)
     if not d:
@@ -357,3 +360,51 @@ class DoneRule:
 
   def stop_due(self, turn: int) -> bool:
     return bool(self.done_turn) and turn - self.done_turn >= self.grace
+
+
+_WORD = re.compile(r"[a-z0-9_]+")
+_COMMON = {"the", "and", "with", "for", "from", "each", "all", "per", "are", "its", "that", "this",
+           "into", "any", "every", "not", "has", "have", "missing", "required", "requirement"}
+
+
+def _words(text: str) -> set[str]:
+  return {w for w in _WORD.findall(text.lower()) if len(w) > 2 and w not in _COMMON}
+
+
+def still_missing(prev: list[tuple[str, str]], now: list[tuple[str, str]],
+                  overlap: float = 0.6) -> list[str]:
+  """Requirements MISSING on this board that were MISSING on the previous one too. The reader
+  rewords them between boards, so they match when most words of the shorter one are shared."""
+  before = [_words(r) for st, r in prev if st == "MISSING"]
+  out = []
+  for st, r in now:
+    if st != "MISSING":
+      continue
+    w = _words(r)
+    if w and any(b and len(w & b) / min(len(w), len(b)) >= overlap for b in before):
+      out.append(r)
+  return out
+
+
+def build_lock_due(prev: list[tuple[str, str]], now: list[tuple[str, str]], deliverables_missing: bool) -> bool:
+  """T-055: two boards in a row with deliverables missing and no progress engage the build lock."""
+  if not (BOARD_LOCK and deliverables_missing and prev and now):
+    return False
+  nothing_met = not any(st == "MET" for st, _ in prev) and not any(st == "MET" for st, _ in now)
+  return nothing_met or bool(still_missing(prev, now))
+
+
+def still_missing_message(items: list[str], turn: int) -> str:
+  return (f"[STILL MISSING — turn {turn}: these requirements were MISSING on the previous progress board"
+          " too:\n" + "\n".join(f"- {r}" for r in items[:8])
+          + "\nYour next change to the build script adds them, each in a simple, complete form, before any"
+          " other refinement (fixing a checker message does not add them). A finish is refused while"
+          " they are still missing.]")
+
+
+BUILD_LOCK_MESSAGE = (
+    "[BUILD LOCK — two progress boards in a row found no deliverable progress, and these deliverables"
+    " still do not exist: {missing}. Reading source documents and viewing drawings is paused until every"
+    " deliverable exists on disk. Write the build script now from what you have already read, run it so"
+    " each deliverable exists in a simple, complete form, then refine. Writing, editing and running"
+    " scripts stay open.]")

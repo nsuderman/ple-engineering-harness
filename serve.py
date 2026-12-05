@@ -178,6 +178,7 @@ class Agent:
         and not (LEAN and t["function"]["name"] == "run_auditor")
     ]
     self.mcp: dict[str, tuple[MCPServer, dict[str, Any]]] = {}
+    self.app_actions = review_mod.AppActions()  # T-058: record changes the readers can see
     self.messages: list[dict[str, Any]] = []
     self.llm = LLMRuntime()
     self.telemetry = Telemetry(session)
@@ -1468,6 +1469,7 @@ class Agent:
         self._spill_seq += 1
         found: list[dict[str, str]] = []
         text = await server.call(t["name"], args, images=found)
+        self.app_actions.record(self.turn_count, t["name"], args, text)
         text += self.queue_app_images(name, found)
         return await spill_or_clip(
             self.session,

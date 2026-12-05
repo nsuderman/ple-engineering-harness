@@ -143,6 +143,8 @@ List what the task asks for that these files do not have yet:
 - content the task requires (a value, a comparison, a recommendation, a justification, a
   requirement row with its source) that is missing or only stubbed;
 - a stated limit, gate or coverage rule that the digest shows is not met.
+The digest may end with actions taken in connected apps (records created or changed through an app's
+tools, with the app's reply): a required record whose reply shows success exists, so do not list it.
 Be concrete: name the file or member and the missing item, and quote the task's words. Only list
 gaps the digest shows; say nothing about what it cannot show. Do not suggest values or answers.
 
@@ -150,10 +152,52 @@ Reply with at most 10 lines, most important first, each starting with "- ". If n
 reply exactly: NO GAPS"""
 
 
-async def digest(session: Any, expected: list[str]) -> str:
+# T-058: records the agent creates or changes through connected-app tools (MCP) are deliverables too,
+# but they are not files, so the readers could not see them and called them missing.
+_READ_ONLY_TOOL_RE = re.compile(
+    r"^(get|list|search|find|read|query|describe|fetch|view|show|lookup|count|export|download|"
+    r"retrieve|browse|inspect|whoami|ping|help)", re.I)
+APP_ACTIONS_MAX = 24
+APP_ACTION_ARGS = 400
+APP_ACTION_REPLY = 300
+
+
+def is_app_action(tool: str) -> bool:
+  """True for an MCP tool that may change a record (any tool not named like a read)."""
+  bare = re.split(r"[./:]", tool or "")[-1].lstrip("_")
+  return bool(bare) and not _READ_ONLY_TOOL_RE.match(bare)
+
+
+class AppActions:
+  """The state-changing connected-app calls the agent made, with the start of each reply."""
+
+  def __init__(self) -> None:
+    self.items: list[tuple[int, str, str, str]] = []
+
+  def record(self, turn: int, tool: str, args: Any, reply: str) -> None:
+    if not is_app_action(tool):
+      return
+    a = args if isinstance(args, str) else json.dumps(args, ensure_ascii=False, default=str)
+    r = " ".join(str(reply or "").split())
+    self.items.append((turn, tool, a[:APP_ACTION_ARGS], r[:APP_ACTION_REPLY]))
+    self.items = self.items[-APP_ACTIONS_MAX:]
+
+  def text(self) -> str:
+    if not self.items:
+      return ""
+    return ("## Actions taken in connected apps (records the agent created or changed through the"
+            " apps' tools; not files; the app's reply shows whether each one worked)\n"
+            + "\n".join(f"- turn {t}: {tool} {a} -> {r}" for t, tool, a, r in self.items))
+
+
+def _with_actions(d: str, actions: str) -> str:
+  return (d + "\n\n" + actions).strip() if actions else d
+
+
+async def digest(session: Any, expected: list[str], actions: str = "") -> str:
   """A readable summary of the deliverables' contents ("" if it cannot be made)."""
   if not expected:
-    return ""
+    return actions
   code = base64.b64encode(_DIGEST_PY.encode()).decode()
   arg = base64.b64encode(json.dumps(expected).encode()).decode()
   cmd = (f"timeout {DIGEST_TIMEOUT_SEC} python3 -c \"import base64,sys; sys.argv=['d',"
@@ -161,13 +205,19 @@ async def digest(session: Any, expected: list[str]) -> str:
   try:
     res = await session.exec(cmd, DIGEST_TIMEOUT_SEC + 15)
   except Exception:  # pylint: disable=broad-except
-    return ""
+    return actions
   out = res.get("output") or ""
   i = out.find("DIGEST:")
   if i < 0:
-    return ""
+    return actions
   d = out[i + len("DIGEST:"):].strip()
-  return d if len(d) <= DIGEST_LIMIT else d[:DIGEST_LIMIT] + "\n...[digest cut]"
+  d = d if len(d) <= DIGEST_LIMIT else d[:DIGEST_LIMIT] + "\n...[digest cut]"
+  return _with_actions(d, actions)
+
+
+def agent_actions(agent: Any) -> str:
+  acts = getattr(agent, "app_actions", None)
+  return acts.text() if acts is not None else ""
 
 
 def parse_gaps(text: str) -> list[str]:
@@ -191,7 +241,9 @@ def message(gaps: list[str], turn: int, closing: bool) -> str:
 
 BOARD_SYSTEM = """You score engineering deliverables against the task statement they answer.
 You get the task statement and a digest of the deliverable files as they are on disk now (MISSING
-means the file does not exist yet).
+means the file does not exist yet). It may end with actions taken in connected apps (records created
+or changed through an app's tools, with the app's reply): a required record whose reply shows success
+exists, so score it from that entry.
 
 List every requirement the task states for the deliverables, one per line, each with its status:
 - MET: <requirement> (the digest shows it)
@@ -255,7 +307,7 @@ class RequirementsReview:
     """One review call; returns the gaps (also records the review)."""
     self.count += 1
     self.last_turn, self.last_fp = agent.turn_count, fingerprint
-    d = await digest(agent.session, expected)
+    d = await digest(agent.session, expected, agent_actions(agent))
     if not d:
       return []
     try:
@@ -286,7 +338,7 @@ class RequirementsReview:
     if self.board_items:
       self.prev_items = self.board_items
     self.board_items = []
-    d = await digest(agent.session, expected)
+    d = await digest(agent.session, expected, agent_actions(agent))
     if not d:
       return ""
     try:

@@ -864,6 +864,12 @@ class Agent:
       return ""
     self._checker_fp = fp
     res = await checker_mod.run_checker(self.session, self.project_dir)
+    if res.get("exists"):
+      fmt = await checker_mod.format_problems(self.session, expected)
+      if fmt:
+        res = checker_mod.apply_format_problems(res, fmt)
+        await self.telemetry.emit("format_check", turn=self.turn_count, files=len(fmt),
+                                  first=next(iter(fmt.values()))[0][:200])
     prev = self.checker_state
     self.checker_state = res
     if not res.get("exists"):

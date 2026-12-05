@@ -9,6 +9,11 @@ hours later.
 
 The checker is the model's own reading of the task, never the grader's code. The harness does
 not read graders.
+
+Each checker run is followed by a format check of its own: every deliverable is validated
+against its file format's published schema, chosen by extension (IFC with ifcopenshell's
+validator, JSON, zip-based Office files). A model-written checker that only opens the files
+can pass a model that any IFC reader rejects; this makes that a failure the model sees.
 """
 
 from __future__ import annotations
@@ -108,6 +113,126 @@ async def run_checker(session: Any, project_dir: str, timeout: int = CHECKER_TIM
   return {"exists": True, "passed": code == 0, "exit_code": code, "output": body, "fails": fails, "path": path}
 
 
+# Runs in the task container. Checks each deliverable against its file format's own schema with
+# whatever validator the container already has, chosen by file extension only: IFC models with
+# ifcopenshell.validate, JSON with json.load, Office files and archives with zipfile. A format
+# whose validator is not installed is skipped. Prints one JSON object {path: [problems]}.
+_FORMAT_PY = r'''
+import io, json, os, sys, tempfile, zipfile
+from collections import Counter
+def ifc_problems(path):
+    try:
+        import ifcopenshell, ifcopenshell.validate
+    except Exception:
+        return []
+    try:
+        f = ifcopenshell.open(path)
+    except Exception as e:
+        return [f"does not open as IFC: {e}"[:300]]
+    log = ifcopenshell.validate.json_logger()
+    try:
+        ifcopenshell.validate.validate(f, log)
+    except Exception as e:
+        return [f"schema validation crashed: {e}"[:300]]
+    errs = [s for s in log.statements if s.get("level", "error") == "error"]
+    if not errs:
+        return []
+    kinds = Counter((str(s.get("message", "")).splitlines() or [""])[0][:80] + " | " + str(s.get("attribute", ""))[:80]
+                    for s in errs)
+    out = [f"{len(errs)} {f.schema} schema violations (ifcopenshell.validate)"]
+    for k, n in kinds.most_common(4):
+        ex = next((s for s in errs if (str(s.get("message", "")).splitlines() or [""])[0][:80] + " | "
+                   + str(s.get("attribute", ""))[:80] == k), {})
+        out.append(f"{n}x {k} e.g. {str(ex.get('instance', ''))[:160]}")
+    return out
+def check(name, data_or_path):
+    n = name.lower()
+    data = data_or_path if isinstance(data_or_path, bytes) else None
+    path = None if data is not None else data_or_path
+    if n.endswith(".ifc"):
+        if data is not None:
+            with tempfile.NamedTemporaryFile(suffix=".ifc", delete=False) as t:
+                t.write(data); path = t.name
+        try:
+            return ifc_problems(path)
+        finally:
+            if data is not None:
+                os.unlink(path)
+    if n.endswith(".json"):
+        try:
+            json.loads(data if data is not None else open(path, "rb").read())
+        except Exception as e:
+            return [f"not valid JSON: {e}"[:200]]
+    if n.endswith((".xlsx", ".xlsm", ".docx", ".pptx", ".zip")):
+        try:
+            z = zipfile.ZipFile(io.BytesIO(data) if data is not None else path)
+            bad = z.testzip()
+            if bad:
+                return [f"corrupt archive member {bad}"]
+        except Exception as e:
+            return [f"not a valid zip-based file: {e}"[:200]]
+    return []
+paths = json.loads(sys.argv[1])
+files = []
+for p in paths:
+    if p.endswith("/"):
+        if os.path.isdir(p):
+            files += sorted(os.path.join(p, f) for f in os.listdir(p) if os.path.isfile(os.path.join(p, f)))[:50]
+    elif os.path.isfile(p):
+        files.append(p)
+out = {}
+for f in files:
+    probs = check(f, f)
+    if f.lower().endswith(".zip") and not probs:
+        try:
+            z = zipfile.ZipFile(f)
+            for m in z.namelist()[:200]:
+                if not m.endswith("/") and m.lower().endswith((".ifc", ".json", ".xlsx", ".xlsm", ".docx", ".pptx")):
+                    probs += [f"member {m}: {x}" for x in check(m, z.read(m))]
+        except Exception:
+            pass
+    if probs:
+        out[f] = probs[:6]
+print("FMT:" + json.dumps(out))
+'''
+FORMAT_TIMEOUT_SEC = 120
+
+
+async def format_problems(session: Any, expected: list[str]) -> dict[str, list[str]]:
+  """Validates the deliverables against their file formats; {} when clean or not checkable."""
+  if not expected:
+    return {}
+  code = base64.b64encode(_FORMAT_PY.encode()).decode()
+  arg = base64.b64encode(json.dumps(expected).encode()).decode()
+  cmd = (f"timeout {FORMAT_TIMEOUT_SEC} python3 -c \"import base64,sys; sys.argv=['f',"
+         f" base64.b64decode('{arg}').decode()]; exec(base64.b64decode('{code}').decode())\"")
+  try:
+    res = await session.exec(cmd, FORMAT_TIMEOUT_SEC + 15)
+  except Exception:  # pylint: disable=broad-except
+    return {}
+  for line in reversed((res.get("output") or "").splitlines()):
+    if line.startswith("FMT:"):
+      try:
+        found = json.loads(line[4:])
+      except ValueError:
+        return {}
+      return {p: [str(x) for x in v] for p, v in found.items() if isinstance(v, list) and v}
+  return {}
+
+
+def apply_format_problems(res: dict[str, Any], problems: dict[str, list[str]]) -> dict[str, Any]:
+  """Turns a checker result into a failure when a deliverable breaks its file format's schema."""
+  if not problems or not res.get("exists"):
+    return res
+  lines = [f"FAIL format: {p}: {x}" for p, xs in problems.items() for x in xs]
+  out = dict(res)
+  out["passed"] = False
+  out["format_fails"] = lines
+  out["fails"] = list(res.get("fails") or []) + lines
+  out["output"] = (res.get("output") or "") + "\n" + "\n".join(lines)
+  return out
+
+
 def format_result(res: dict[str, Any], limit: int = 2500) -> str:
   """One bracketed note for the model."""
   if not res.get("exists"):
@@ -117,6 +242,13 @@ def format_result(res: dict[str, Any], limit: int = 2500) -> str:
     return "[CHECKER PASS — check_deliverables.py exit 0" + (": " + " | ".join(tail) if tail else "") + "]"
   shown = "\n".join(res["fails"][:25]) if res.get("fails") else res.get("output", "")
   shown = shown[-limit:]
+  if res.get("exit_code") == 0 and res.get("format_fails"):
+    return (
+        "[FORMAT CHECK FAIL — check_deliverables.py passes, but a deliverable breaks its file"
+        f" format's schema, which a reader or grader will reject before looking at the content:\n{shown}\n"
+        "Fix the builder so the file is valid (fill required attributes with proper values),"
+        " rebuild, and the harness will recheck. You cannot finish while it fails.]"
+    )
   return (
       f"[CHECKER FAIL — check_deliverables.py exit {res.get('exit_code')}:\n{shown}\n"
       "Fix the builder (or the checker, only if it misreads the task's schema), rebuild, and the"

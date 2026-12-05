@@ -75,7 +75,7 @@ from harness.config import (
     LEAN_BUILD_EVERY,
     PROGRESS_STOP,
     REBUILD_NUDGE_TURNS,
-    STALE_STOP_TURNS,
+    STALE_STOP_NUDGES,
     STOP_BACKSTOP_TURNS,
     STOP_RULE,
     TOKEN_CEILING,
@@ -209,7 +209,7 @@ class Agent:
     self.lean_build_nudged_at: int = 0
     # Time-based run length (see config: HARD_MAX_TURNS / TURN_EXTENSION).
     self.turn_budget: int = STOP_BACKSTOP_TURNS if PROGRESS_STOP else MAX_TURNS
-    self.stopper = ProgressStop(TOKEN_CEILING, REBUILD_NUDGE_TURNS, STALE_STOP_TURNS)
+    self.stopper = ProgressStop(TOKEN_CEILING, REBUILD_NUDGE_TURNS, STALE_STOP_NUDGES)
     self.budget_extensions: int = 0
     self.run_start_left: float | None = None
     self.first_draft_notices: int = 0
@@ -769,7 +769,7 @@ class Agent:
         if action == "note":
           if "REBUILD OR FINISH" in msg:
             await self.telemetry.emit("rebuild_nudge", turn=self.turn_count,
-                                      built_turn=self.stopper.built_turn)
+                                      built_turn=self.stopper.built_turn, nudge=self.stopper.nudges)
           self.messages[-1]["content"] += f"\n{msg}"
         elif action:
           await self.session.log(f"stop: {msg}")

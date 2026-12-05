@@ -11,9 +11,11 @@ So under this rule:
   * cost is bounded by tokens (prompt + completion, as the provider reports them), which mean
     the same thing on every model;
   * progress is measured on the deliverables themselves: once they exist, a run that keeps
-    working without rebuilding them is told to rebuild them from its current results or finish
-    (REBUILD_NUDGE_TURNS after the last rebuild), and is stopped if nothing changes
-    (STALE_STOP_TURNS after that nudge);
+    working without rebuilding them is asked to rebuild them from its current results or finish,
+    every REBUILD_NUDGE_TURNS turns without a rebuild. It is not stopped for that: a model that
+    builds a skeleton first and reads for a long time before the real build is still working
+    (Flash did exactly that and an earlier stale-stop cut it off at turn 56). STALE_STOP_NUDGES > 0
+    stops a run after that many ignored requests; the default 0 never does;
   * a finish while the deliverables are that stale is refused once, with the same request;
   * the task's time limit and a far-off turn backstop remain, for safety only.
 """
@@ -26,20 +28,21 @@ from typing import Any
 class ProgressStop:
   """Per-run state for the progress rule."""
 
-  def __init__(self, token_ceiling: int, rebuild_nudge_turns: int, stale_stop_turns: int) -> None:
+  def __init__(self, token_ceiling: int, rebuild_nudge_turns: int, stale_stop_nudges: int = 0) -> None:
     self.token_ceiling = token_ceiling
     self.rebuild_nudge_turns = rebuild_nudge_turns
-    self.stale_stop_turns = stale_stop_turns
+    self.stale_stop_nudges = stale_stop_nudges
     self.built_fp = ""
     self.built_turn = 0
-    self.nudged_turn = 0
+    self.nudges = 0  # rebuild requests since the last rebuild
+    self.last_nudge_turn = 0
     self.finish_gated_fp = ""
     self.token_warned = False
 
   def note_deliverables(self, turn: int, fingerprint: str) -> None:
     """Records the deliverables' fingerprint; a change counts as a rebuild."""
     if fingerprint and fingerprint != self.built_fp:
-      self.built_fp, self.built_turn, self.nudged_turn = fingerprint, turn, 0
+      self.built_fp, self.built_turn, self.nudges, self.last_nudge_turn = fingerprint, turn, 0, 0
 
   def stale_for(self, turn: int) -> int:
     return turn - self.built_turn if self.built_fp else 0
@@ -70,17 +73,20 @@ class ProgressStop:
           f"[TOKENS — {used / 1e6:.1f}M of the {self.token_ceiling / 1e6:.0f}M-token ceiling used. Make"
           " sure the deliverables on disk hold your current results, then finish.]")
     stale = self.stale_for(turn) if deliverables_ready else 0
-    if self.nudged_turn and stale and turn - self.nudged_turn >= self.stale_stop_turns:
-      return "stop_stale", (
-          f"Stopped: no deliverable was rebuilt in the {turn - self.nudged_turn} turns after the"
-          f" rebuild-or-finish request (last rebuilt at turn {self.built_turn}).")
-    if stale >= self.rebuild_nudge_turns and not self.nudged_turn:
-      self.nudged_turn = turn
+    since = turn - (self.last_nudge_turn or self.built_turn)
+    if stale and since >= self.rebuild_nudge_turns:
+      if self.stale_stop_nudges and self.nudges >= self.stale_stop_nudges:
+        return "stop_stale", (
+            f"Stopped: {self.nudges} rebuild requests went unanswered (deliverables last rebuilt at"
+            f" turn {self.built_turn}).")
+      self.nudges += 1
+      self.last_nudge_turn = turn
       notes.append(self.rebuild_message(turn, closing=False))
     return ("note" if notes else ""), "\n".join(notes)
 
   def rebuild_message(self, turn: int, closing: bool) -> str:
-    lead = "[BEFORE FINISHING" if closing else "[REBUILD OR FINISH"
+    lead = "[BEFORE FINISHING" if closing else (
+        "[REBUILD OR FINISH" + (f" — request {self.nudges}" if self.nudges > 1 else ""))
     return (
         f"{lead} — the deliverables on disk were last rebuilt at turn {self.built_turn},"
         f" {turn - self.built_turn} turns ago. If anything you have worked out since changes a value,"

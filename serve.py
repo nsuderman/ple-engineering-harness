@@ -1802,15 +1802,18 @@ class Agent:
     results = [
         (n, m) for n, m in enumerate(self.messages) if m["role"] == "tool"
     ]
-    cuts, size = [], max(
-        self.estimate_prompt_tokens(), self.prompt_tokens if force else 0
-    )
+    # The chars/4 estimate runs low on code and numbers (Qwen: ~73k estimated for 101k measured).
+    # Scale it by the provider's last measured count, or a "successful" one-result cut repeats
+    # on every turn (overnight iteration 2: 5 turns in a row) without the context ever shrinking.
+    est0 = self.estimate_prompt_tokens()
+    ratio = min(2.0, max(1.0, self.prompt_tokens / est0)) if est0 and self.prompt_tokens else 1.0
+    cuts, size = [], max(int(est0 * ratio), self.prompt_tokens if force else 0)
     compact_limit = self.llm.compact_at()
     for n, m in results if force else results[:-KEEP_RECENT_RESULTS]:
       if force and self.llm.context_window and size <= compact_limit:
         break
       if len(m["content"]) > 600 and id(m) not in unread:
-        size -= (len(m["content"]) - 400) // 4
+        size -= int((len(m["content"]) - 400) // 4 * ratio)
         m["content"] = (
             m["content"][:400]
             + "\n[... removed to save context; run the tool again if needed"
@@ -1819,7 +1822,7 @@ class Agent:
         cuts.append(n)
     if cuts:
       await self.session.log(f"context: cut {len(cuts)} old tool results")
-      self.prompt_tokens = self.estimate_prompt_tokens()
+      self.prompt_tokens = int(self.estimate_prompt_tokens() * ratio)
       if self.prompt_tokens <= int(compact_limit * 0.80):
         await self.telemetry.emit(
             "compaction",

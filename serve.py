@@ -746,7 +746,8 @@ class Agent:
               and not self._deliverables_dirty
           ),
           telemetry=self.telemetry,
-          checker_exists=bool(self.checker_state.get("exists")),
+          checker_exists=bool(self.checker_state.get("exists")
+                              and not self.checker_state.get("format_only")),
           checker_passed=bool(self.checker_state.get("passed")),
           written_files=self.wrote_files,
       )
@@ -877,12 +878,14 @@ class Agent:
       return ""
     self._checker_fp = fp
     res = await checker_mod.run_checker(self.session, self.project_dir)
-    if res.get("exists"):
-      fmt = await checker_mod.format_problems(self.session, expected)
-      if fmt:
-        res = checker_mod.apply_format_problems(res, fmt)
-        await self.telemetry.emit("format_check", turn=self.turn_count, files=len(fmt),
-                                  first=next(iter(fmt.values()))[0][:200])
+    fmt = await checker_mod.format_problems(self.session, expected)
+    if fmt:
+      if not res.get("exists"):  # no model-written checker: the format check stands alone
+        res = {"exists": True, "format_only": True, "passed": True, "exit_code": None,
+               "output": "", "fails": [], "path": res.get("path")}
+      res = checker_mod.apply_format_problems(res, fmt)
+      await self.telemetry.emit("format_check", turn=self.turn_count, files=len(fmt),
+                                first=next(iter(fmt.values()))[0][:200])
     prev = self.checker_state
     self.checker_state = res
     if not res.get("exists"):
@@ -981,7 +984,9 @@ class Agent:
               " (best current values; refine afterwards).")
     if self.checker_state.get("exists") and not self.checker_state.get("passed"):
       fails = self.checker_state.get("fails") or []
-      return (f"`{checker_mod.CHECKER_NAME}` still fails ({len(fails)} problem(s)"
+      what = ("A deliverable fails its file-format check" if self.checker_state.get("format_only")
+              else f"`{checker_mod.CHECKER_NAME}` still fails")
+      return (f"{what} ({len(fails)} problem(s)"
               + (f"; first: {str(fails[0])[:160]}" if fails else "") + ").")
     if self.last_audit_serious > 0 and self.audit_extensions < 1:
       self.audit_extensions += 1

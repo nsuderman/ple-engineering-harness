@@ -242,9 +242,11 @@ def format_result(res: dict[str, Any], limit: int = 2500) -> str:
     return "[CHECKER PASS — check_deliverables.py exit 0" + (": " + " | ".join(tail) if tail else "") + "]"
   shown = "\n".join(res["fails"][:25]) if res.get("fails") else res.get("output", "")
   shown = shown[-limit:]
-  if res.get("exit_code") == 0 and res.get("format_fails"):
+  if res.get("format_fails") and (res.get("exit_code") == 0 or res.get("format_only")):
+    lead = ("a deliverable" if res.get("format_only")
+            else "check_deliverables.py passes, but a deliverable")
     return (
-        "[FORMAT CHECK FAIL — check_deliverables.py passes, but a deliverable breaks its file"
+        f"[FORMAT CHECK FAIL — {lead} breaks its file"
         f" format's schema, which a reader or grader will reject before looking at the content:\n{shown}\n"
         "Fix the builder so the file is valid (fill required attributes with proper values),"
         " rebuild, and the harness will recheck. You cannot finish while it fails.]"

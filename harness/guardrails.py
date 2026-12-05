@@ -13,7 +13,7 @@ from typing import Any
 
 import taskbridge
 
-from harness.config import STALL_GATE_TURNS, STALL_WARN_TURNS
+from harness.config import LEAN, STALL_GATE_TURNS, STALL_WARN_TURNS
 
 SCRATCH_SCRIPT_RE = re.compile(
     r"^(?:extract|inspect|debug|dump|peek|probe|read|parse_only|list|scan|find)_.*\.py$",
@@ -75,6 +75,15 @@ _GATE_ALLOW_BASH_RE = re.compile(
     re.I,
 )
 
+
+# Lean mode: under the focus lock, inline code (python -c / python - <<EOF) also counts as running
+# a script. Lean v2 on MEP spent turns writing throwaway probe files only to lift the lock while it
+# learned a library's API; reading sources (cat/grep/head) is still paused.
+_GATE_ALLOW_INLINE_RE = re.compile(r"\bpython\d*\s+(?:-c\b|-\s*<<)", re.I)
+
+# The harness's own telemetry, written beside the vault. It holds only the model's earlier calls, but
+# reading it costs turns and context (seen: a model grepping llm_audit.jsonl for hints).
+HARNESS_LOGS_RE = re.compile(r"\b(?:llm_audit|harness_events)\.jsonl\b")
 
 _AUTHORED_EXTS = (".py", ".md", ".txt", ".sh", ".js", ".ts", ".tex", ".r", ".jl", ".m")
 _SHELL_SPLIT_RE = re.compile(r"&&|\|\||[;|\n]")
@@ -392,6 +401,13 @@ class Guardrails:
     The workflow engine never blocks; there is no scratch-script lock.
     """
     del turn_count, max_turns, scratch_scripts_written
+    if name in ("bash", "read_file", "view_image") and HARNESS_LOGS_RE.search(json.dumps(args or {})):
+      return (
+          False,
+          "BLOCKED (harness log): llm_audit.jsonl and harness_events.jsonl are the harness's own"
+          " telemetry, not task material. Work from the task's files.",
+          "harness_log",
+      )
     if name == "run_auditor" and missing_now:
       return (
           False,
@@ -408,7 +424,7 @@ class Guardrails:
         allowed = resolved in wrote_files or resolved in _VAULT_LEDGER_PATHS
       elif name == "bash":
         cmd = str((args or {}).get("command") or "")
-        allowed = bool(_GATE_ALLOW_BASH_RE.search(cmd))
+        allowed = bool(_GATE_ALLOW_BASH_RE.search(cmd)) or bool(LEAN and _GATE_ALLOW_INLINE_RE.search(cmd))
       if not allowed:
         missing_txt = (f" Missing: {', '.join(missing_now)}." if missing_now else "")
         return (

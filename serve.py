@@ -105,7 +105,7 @@ from harness.llm import (
     unique_name,
     visible,
 )
-from harness.skills import load_skill
+from harness.skills import detect_formats, load_skill
 from harness.subagents import SubagentRunner
 from harness.telemetry import Telemetry
 from harness.tools import (
@@ -377,6 +377,14 @@ class Agent:
       step1_banner = ""
       if LEAN:
         self.workflow.enabled = False  # lean mode: no step engine, banners or step skills
+        # ...but the file-format skills for the deliverables still help (in full mode the draft
+        # step auto-loads them); a model without them can spend dozens of turns probing an API.
+        for fmt_skill in detect_formats(f"{self.session.instruction or ''}\n"
+                                        + "\n".join(self.expected_deliverables())):
+          body = load_skill(fmt_skill)
+          if not body.startswith("error:"):
+            initial_user += f"\n\n[FORMAT SKILL: `{fmt_skill}`]\n{body}"
+            await self.session.log(f"lean: format skill {fmt_skill} added to the task message")
       else:
         step1_banner = await self.workflow.init_state(
             self.session,

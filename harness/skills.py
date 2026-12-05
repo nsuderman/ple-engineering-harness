@@ -28,6 +28,7 @@ def step_skill_name(step_id: str, mode: str = "calc") -> str:
 
 FORMAT_SKILLS: dict[str, str] = {
     "dxf": "fmt_dxf_ezdxf",
+    "ifc": "fmt_ifc_ifcopenshell",
     "xlsx": "fmt_excel_openpyxl",
     "xlsm": "fmt_excel_openpyxl",
     "csv": "fmt_csv_md_zip",
@@ -38,6 +39,7 @@ FORMAT_SKILLS: dict[str, str] = {
 
 _FORMAT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("fmt_dxf_ezdxf", re.compile(r"\.dxf\b|\bez?dxf\b|\bcad\s+drawing", re.I)),
+    ("fmt_ifc_ifcopenshell", re.compile(r"\.ifc\b|\bifcopenshell\b|\bIFC\s?[24]", re.I)),
     (
         "fmt_excel_openpyxl",
         re.compile(r"\.xlsx?\b|\.xlsm\b|\bopenpyxl\b|\bworkbook\b", re.I),

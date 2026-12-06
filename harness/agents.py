@@ -123,8 +123,11 @@ value, test a call, skim a table), but compute every number that goes into a del
 builder runs, never only in a one-off command: its result is lost when the conversation is trimmed, and it never \
 reaches the package. After each new piece of calculation, re-run the builder so the deliverables always hold your \
 current results.
-4. Check the key numbers against the governing requirements once, fix what is wrong, rebuild, and finish. Batch \
-independent commands into one tool call or one script instead of many small probes."""
+4. Verify before building deliverables: if project criteria include a verification benchmark or worked example, run \
+your solver on that benchmark first and confirm exact agreement. Check global equilibrium / conservation balances \
+(reactions vs. applied loads, mass/energy/capacity vs. demand) across EVERY scenario or load case, check numerical \
+agreement across all output files (schedules, drawings, calculations, reports) within stated tolerances, fix what is \
+wrong, rebuild, and finish. Batch independent commands into one tool call or one script instead of many small probes."""
 
 WORKFLOW_DOCUMENT = """Workflow (document / review / reply task). The harness tracks the step in `/tmp/_ple_vault/STATE.json`:
 1. `contract`: write `/tmp/_ple_vault/CONTRACT.json` (required outputs, structure, governing documents, constraints), \

@@ -43,13 +43,23 @@ def pdf_text(path):
     try:
         import fitz
         doc = fitz.open(path)
-        parts = []
+        parts, is_drawing = [], False
         for i, page in enumerate(doc):
-            parts.append(f"[Page {i+1}/{len(doc)}]\n{page.get_text() or ''}")
+            txt_p = page.get_text() or ""
+            parts.append(f"[Page {i+1}/{len(doc)}]\n{txt_p}")
+            if not is_drawing and i < 12:
+                try:
+                    w, h = page.rect.width, page.rect.height
+                    if max(w, h) > 1008:
+                        is_drawing = True
+                    elif len(txt_p.strip()) < 600 and (len(page.get_drawings()) >= 40 or len(page.get_images()) >= 1):
+                        is_drawing = True
+                except Exception:
+                    pass
             if left() < 5:
                 parts.append("[... extraction stopped: time budget ...]")
                 break
-        return "\n".join(parts)
+        return "\n".join(parts), is_drawing, len(doc)
     except Exception:
         pass
     try:
@@ -61,18 +71,19 @@ def pdf_text(path):
             if left() < 5:
                 parts.append("[... extraction stopped: time budget ...]")
                 break
-        return "\n".join(parts)
+        return "\n".join(parts), False, len(r.pages)
     except Exception:
         pass
     import pdfplumber
     parts = []
     with pdfplumber.open(path) as pdf:
+        n_pg = len(pdf.pages)
         for i, page in enumerate(pdf.pages):
-            parts.append(f"[Page {i+1}/{len(pdf.pages)}]\n{page.extract_text() or ''}")
+            parts.append(f"[Page {i+1}/{n_pg}]\n{page.extract_text() or ''}")
             if left() < 5:
                 parts.append("[... extraction stopped: time budget ...]")
                 break
-    return "\n".join(parts)
+    return "\n".join(parts), False, n_pg
 
 def docx_text(path):
     try:
@@ -133,15 +144,32 @@ def extract(path, ext):
     if ext == ".pdf":
         return pdf_text(path)
     if ext == ".docx":
-        return docx_text(path)
+        return docx_text(path), False, 0
     if ext in (".xlsx", ".xlsm"):
-        return xlsx_text(path)
+        return xlsx_text(path), False, 0
     if ext == ".csv":
-        return csv_text(path)
+        return csv_text(path), False, 0
     if ext in EXTRA_EXTS:
-        return extra_text(path, ext, MAX_CHARS)
+        return extra_text(path, ext, MAX_CHARS), False, 0
     with open(path, "r", encoding="utf-8", errors="replace") as f:
-        return f.read(MAX_CHARS)
+        return f.read(MAX_CHARS), False, 0
+
+def _doc_summary(rel, status, txt, is_drawing, n_pages):
+    lines = []
+    for ln in (txt or "").splitlines():
+        s = " ".join(ln.split())
+        if len(s) < 4 or s.startswith("[Page ") or s.startswith("--- Sheet:") or s.startswith("SOURCE:"):
+            continue
+        if re.fullmatch(r"[\d\W_]+", s):
+            continue
+        lines.append(s)
+        if len(lines) >= 2:
+            break
+    summary = " / ".join(lines)
+    if len(summary) > 115:
+        summary = summary[:112] + "..."
+    size_tag = f"{n_pages}p" if n_pages else f"{max(1, len(txt) // 1000)}k"
+    return size_tag, summary
 
 # Reuse the vault's document ids and status when the vault was built.
 nodes = []
@@ -182,10 +210,10 @@ for d in docs:
         index.append({**{k: d[k] for k in ("id", "rel", "status")}, "chars": 0, "complete": False, "note": "skipped: time budget"})
         continue
     try:
-        txt = extract(d["path"], d["ext"])
+        txt, is_drawing, n_pages = extract(d["path"], d["ext"])
         complete = "extraction stopped" not in txt[-200:]
     except Exception as e:
-        txt, complete = f"[extraction error: {e}]", False
+        txt, complete, is_drawing, n_pages = f"[extraction error: {e}]", False, False, 0
     if len(txt) > MAX_CHARS:
         txt, complete = txt[:MAX_CHARS] + "\n[... truncated at 4,000,000 chars ...]", False
     header = f"SOURCE: {d['rel']} | STATUS: {d['status']} | TYPE: {d['type']} | CHARS: {len(txt)}\n\n"
@@ -194,9 +222,29 @@ for d in docs:
             f.write(header + txt)
     except Exception:
         continue
-    index.append({"id": d["id"], "rel": d["rel"], "status": d["status"], "chars": len(txt), "complete": complete})
+    size_tag, summary = _doc_summary(d["rel"], d["status"], txt, is_drawing, n_pages)
+    flags = (" | SUPERSEDED" if d["status"] == "superseded" else "") + (" | DRAWING-PDF" if is_drawing else "")
+    dline = f"{d['id']} | {d['rel']} | {size_tag}{flags}" + (f" | {summary}" if summary else "")
+    if len(dline) > 195:
+        dline = dline[:192] + "..."
+    index.append({"id": d["id"], "rel": d["rel"], "status": d["status"], "chars": len(txt),
+                  "complete": complete, "drawing": is_drawing, "pages": n_pages, "dossier": dline})
 with open(os.path.join(OUT, "INDEX.json"), "w", encoding="utf-8") as f:
-    json.dump(index, f, indent=1)
+    json.dump([{k: v for k, v in i.items() if k != "dossier"} for i in index], f, indent=1)
+# Folder-sorted document dossier so every report, drawing and log is visible at Turn 0
+dossier_entries = sorted((i for i in index if i.get("chars") and i.get("dossier")), key=lambda i: i["rel"])
+all_dossier_lines = [i["dossier"] for i in dossier_entries]
+with open("/tmp/_ple_vault/DOSSIER.md", "w", encoding="utf-8") as f:
+    f.write("# Project Record Dossier\n\n" + "\n".join(all_dossier_lines) + "\n")
+drawing_pdfs = sorted(i["rel"] for i in dossier_entries if i.get("drawing") and i.get("status") != "superseded")[:30]
+dossier_lines, d_chars = [], 0
+for dl in all_dossier_lines[:80]:
+    if d_chars + len(dl) + 1 > 11_000:
+        break
+    dossier_lines.append(dl)
+    d_chars += len(dl) + 1
+doc_catalog = [{"id": i["id"], "rel": i["rel"], "status": i["status"], "drawing": bool(i.get("drawing"))}
+               for i in dossier_entries[:150]]
 # Files the index does not hold, so the model knows to open them another way.
 indexed = {i["rel"] for i in index if i.get("chars")}
 not_indexed, images = [], 0
@@ -218,6 +266,7 @@ done = sum(1 for i in index if i.get("chars"))
 print("FULLTEXT_RESULT:" + json.dumps({"not_indexed": not_indexed[:40], "not_indexed_count": len(not_indexed),
       "images": images, "docs": len(index), "written": done,
       "complete": sum(1 for i in index if i.get("complete")), "chars": sum(i.get("chars", 0) for i in index),
+      "drawing_pdfs": drawing_pdfs, "dossier_lines": dossier_lines, "doc_catalog": doc_catalog,
       "seconds": round(time.monotonic() - t0, 1)}))
 '''
 

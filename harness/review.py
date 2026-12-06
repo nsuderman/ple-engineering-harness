@@ -523,12 +523,14 @@ List each hard requirement the task states that the script does not test, or tes
 limit than the task states: numeric limits, clearances, heights, separations, setbacks, spacings,
 counts, capacities, coverage rules, pass/fail gates, optimization or selection objectives (e.g.
 minimum total cost/weight/energy or maximum savings/efficiency across feasible alternatives), required
-fields or members, cross-deliverable numerical agreement (that quantities reported across multiple
-deliverable files agree within stated tolerances), full-model 3D clash and clearance checks (testing
-every modelled element class including proxies/fittings from world-coordinate geometry read back from
-disk, including zero-clearance touching between non-joined solids), and atomic register rows (when
-value and unit columns are separate, one scalar value and unit per row, covering every governing
-source document).
+fields or members, verification benchmarks or worked examples in the criteria (checking the solver
+against the benchmark first), global equilibrium or conservation balances (reactions vs. applied loads,
+mass/energy/capacity vs. demand) tested across EVERY stated scenario or load case rather than only one,
+cross-deliverable numerical agreement (that quantities reported across multiple deliverable files agree
+within stated tolerances), full-model 3D clash and clearance checks (testing every modelled element class
+including proxies/fittings from world-coordinate geometry read back from disk, including zero-clearance
+touching between non-joined solids), and atomic register rows (when value and unit columns are separate,
+one scalar value and unit per row, covering every governing source document).
 A check script runs in local bash without access to connected-app (MCP) tools or credentials.
 Do not list requirements that live only inside connected apps (records, tickets, work packages,
 emails, calendar events, or external API state); list only requirements verifiable from files

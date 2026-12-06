@@ -241,6 +241,10 @@ class Agent:
     self.clean_workspace: bool = False
     self._trivial_task: bool = False
     self._thin_final_refused: bool = False
+    self._doc_catalog: list[dict[str, Any]] = []
+    self._seen_docs: set[str] = set()
+    self._viewed_pdfs: set[str] = set()
+    self._unread_docs_refused: bool = False
     self.audit_extensions: int = 0
     self.lean_build_nudged_at: int = 0
     # Time-based run length (see config: HARD_MAX_TURNS / TURN_EXTENSION).
@@ -425,6 +429,10 @@ class Agent:
           and not self.mcp
           and not ft_res.get("docs")
       )
+      self._doc_catalog = [
+          d for d in (ft_res.get("doc_catalog") or [])
+          if isinstance(d, dict) and d.get("id")
+      ]
       await self.session.log(f"task mode: {self.task_mode}" + (" (clean workspace)" if self.clean_workspace else ""))
       initial_user = self.session.instruction
       if audit_brief:
@@ -437,6 +445,23 @@ class Agent:
             f" ({ft_res.get('images', 0)} images). Open them with view_image (images, drawing"
             " sheets, PDF pages) or bash: " + ", ".join(listed)
             + (f", and {more} more in /tmp/_ple_vault/fulltext/NOT_INDEXED.txt" if more > 0 else "")
+            + "]")
+      drawing_pdfs = [p for p in (ft_res.get("drawing_pdfs") or []) if isinstance(p, str)]
+      if drawing_pdfs:
+        initial_user += (
+            f"\n\n[Drawing/plan PDFs detected ({len(drawing_pdfs)}): "
+            + ", ".join(drawing_pdfs[:20])
+            + ". Text extraction captures only title-block text on CAD/drawing sheets"
+            " — inspect relevant sheets with view_image (and zoom with region) to read"
+            " geometry, elevations, sections, and callouts.]")
+      dossier_lines = [ln for ln in (ft_res.get("dossier_lines") or []) if isinstance(ln, str)]
+      if len(dossier_lines) >= 3:
+        initial_user += (
+            f"\n\n[PROJECT RECORD DOSSIER — {len(self._doc_catalog)} indexed files"
+            " (full catalog at /tmp/_ple_vault/DOSSIER.md). Scan all folders before"
+            " drafting; open any relevant document via clause_search or"
+            " /tmp/_ple_vault/fulltext/<id>.txt:\n"
+            + "\n".join(dossier_lines)
             + "]")
       if REQ_SWEEP and not ft_res.get("error"):  # T-064
         rq_res = await reqsweep.build_requirements(self.session)
@@ -706,6 +731,17 @@ class Agent:
             nudges = 0
             self.messages.append({"role": "user", "content": feedback})
             continue
+          unread_msg = self.unread_docs_refusal(left)
+          if unread_msg:
+            nudges = 0
+            await self.telemetry.emit(
+                "finish_gate_unread_docs",
+                turn=self.turn_count,
+                seen=len(self._seen_docs),
+                total=len(self._doc_catalog),
+            )
+            self.messages.append({"role": "user", "content": unread_msg})
+            continue
           thin_msg = self.thin_final_refusal(text, left)
           if thin_msg:
             nudges = 0
@@ -746,6 +782,8 @@ class Agent:
             if isinstance(args, dict)
             else args
         )
+        if isinstance(args, dict):
+          self._note_doc_access(call["name"], args, result)
         if reply.finish == "length" and isinstance(args, str):
           force_no_think_next = True
           result += (
@@ -1363,6 +1401,89 @@ class Agent:
     ):
       self.restored_turn = self.keeper.good_turn
     return self.restored_turn
+
+  def _note_doc_access(self, tool: str, args: dict[str, Any], result: str) -> None:
+    """Tracks which indexed project docs and drawing PDFs the agent has opened or searched."""
+    catalog = getattr(self, "_doc_catalog", None)
+    if not catalog:
+      return
+    seen = getattr(self, "_seen_docs", None)
+    if seen is None:
+      seen = self._seen_docs = set()
+    viewed = getattr(self, "_viewed_pdfs", None)
+    if viewed is None:
+      viewed = self._viewed_pdfs = set()
+    if tool == "view_image":
+      target = str(args.get("path") or "").replace("\\", "/")
+      tbase = os.path.basename(target)
+      for d in catalog:
+        rel = d.get("rel", "")
+        rbase = os.path.basename(rel)
+        if target and (rel == target or rel.endswith("/" + target) or target.endswith("/" + rel)
+                       or (len(rbase) >= 6 and tbase == rbase)):
+          seen.add(d["id"])
+          if d.get("drawing"):
+            viewed.add(d["id"])
+      return
+    if tool == "clause_search":
+      doc_q = str(args.get("doc") or "").strip().lower()
+      for d in catalog:
+        did, rel = d["id"].lower(), d.get("rel", "").lower()
+        if doc_q and (doc_q in did or doc_q in rel):
+          seen.add(d["id"])
+      for hit_id in re.findall(r"^\[\d+\]\s+(\S+)", result or "", re.M):
+        seen.add(hit_id)
+      return
+    if tool in ("read_file", "bash"):
+      hay = str(args.get("path") if tool == "read_file" else args.get("command") or "")
+      for d in catalog:
+        did, rel = d["id"], d.get("rel", "")
+        base = os.path.basename(rel)
+        if did in hay or (rel and rel in hay) or (len(base) >= 6 and base in hay):
+          seen.add(did)
+
+  def unread_docs_refusal(self, left: float | None) -> str:
+    """Asks once before finish if drawing PDFs or >50% of active project files were never inspected."""
+    if getattr(self, "_unread_docs_refused", False) or getattr(self, "_trivial_task", False):
+      return ""
+    catalog = getattr(self, "_doc_catalog", None)
+    if not catalog:
+      return ""
+    if left is not None and left <= getattr(self, "finish_margin", 180) + 180:
+      return ""
+    active = [d for d in catalog if d.get("status") not in ("superseded", "brief")]
+    seen = getattr(self, "_seen_docs", set())
+    viewed = getattr(self, "_viewed_pdfs", set())
+    unviewed_drawings = [d["rel"] for d in active if d.get("drawing") and d["id"] not in viewed]
+    unread = [d["rel"] for d in active if d["id"] not in seen]
+    many_unread = len(active) >= 10 and len(seen & {d["id"] for d in active}) < int(len(active) * 0.50)
+    need_drawings = bool(unviewed_drawings) and len(active) >= 4
+    if not (need_drawings or many_unread):
+      return ""
+    self._unread_docs_refused = True
+    parts = [
+        "[UNINSPECTED PROJECT RECORD CHECK — Before finishing, check whether any"
+        " unread files or unviewed drawing sheets in the project record affect your"
+        " findings, boundary conditions, or deliverables (/tmp/_ple_vault/DOSSIER.md"
+        " lists all summaries):"
+    ]
+    if unviewed_drawings:
+      parts.append(
+          f"- Drawing/plan PDFs not yet inspected with view_image ({len(unviewed_drawings)}): "
+          + ", ".join(unviewed_drawings[:10])
+      )
+    if unread:
+      parts.append(
+          f"- Active project files not yet opened or searched ({len(unread)} of {len(active)}): "
+          + ", ".join(unread[:25])
+      )
+    parts.append(
+        "Inspect any relevant sheets with view_image and any pertinent field, inspection,"
+        " monitoring, or design files via clause_search or /tmp/_ple_vault/fulltext/<id>.txt;"
+        " update your deliverables and re-run checks if new facts apply, or finish cleanly"
+        " if none do.]"
+    )
+    return "\n".join(parts)
 
   def thin_final_refusal(self, text: str, left: float | None) -> str:
     """Asks once for a fuller engineering summary if a non-trivial finish reply is too brief."""

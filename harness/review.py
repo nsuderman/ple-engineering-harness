@@ -521,7 +521,9 @@ BUILD_LOCK_MESSAGE = (
 COVERAGE_SYSTEM = """You compare a task statement with a check script written to verify the deliverables.
 List each hard requirement the task states that the script does not test, or tests against a weaker
 limit than the task states: numeric limits, clearances, heights, separations, setbacks, spacings,
-counts, capacities, coverage rules, pass/fail gates, required fields or members.
+counts, capacities, coverage rules, pass/fail gates, optimization or selection objectives (e.g.
+minimum total cost/weight/energy or maximum savings/efficiency across feasible alternatives), required
+fields or members.
 Be concrete: quote the task's words and its limit, and say what the script checks instead, if anything.
 Do not list prose quality, formatting or style. Do not suggest values, designs or solutions.
 

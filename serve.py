@@ -1499,15 +1499,7 @@ class Agent:
           or (not measured and self.llm.output_limit() < sent)
           or self.cut_unread()
       )
-    return (
-        self.llm.use_responses(error)
-        or self.llm.use_max_tokens(error)
-        or self.llm.drop_effort(error)
-        or self.llm.drop_temperature(error)
-        or self.llm.drop_frequency_penalty(error)
-        or self.llm.drop_chat_template_kwargs(error)
-        or self.llm.shrink_output(error)
-    )
+    return self.llm.remedy_param(error)
 
   def estimate_prompt_tokens(self) -> int:
     """Estimates prompt token count at four JSON characters per token."""
@@ -2046,6 +2038,7 @@ class Agent:
     # on every turn (overnight iteration 2: 5 turns in a row) without the context ever shrinking.
     est0 = self.estimate_prompt_tokens()
     ratio = min(2.0, max(1.0, self.prompt_tokens / est0)) if est0 and self.prompt_tokens else 1.0
+    before_tokens = max(int(est0 * ratio), self.prompt_tokens)
     cuts, size = [], max(int(est0 * ratio), self.prompt_tokens if force else 0)
     compact_limit = self.llm.compact_at()
     for n, m in results if force else results[:-KEEP_RECENT_RESULTS]:
@@ -2062,7 +2055,13 @@ class Agent:
     if cuts:
       await self.session.log(f"context: cut {len(cuts)} old tool results")
       self.prompt_tokens = int(self.estimate_prompt_tokens() * ratio)
-      if self.prompt_tokens <= int(compact_limit * 0.80):
+      cached = bool(getattr(self.llm, "prefix_cache_active", lambda: False)())
+      # With an active prefix cache, small tool cuts only bust the cache for the next few turns
+      # before hitting compact_limit again; require both headroom and meaningful shrinkage.
+      if (
+          self.prompt_tokens <= int(compact_limit * 0.65)
+          and (before_tokens - self.prompt_tokens) >= int(compact_limit * 0.15)
+      ) if (cached and not force) else (self.prompt_tokens <= int(compact_limit * 0.80)):
         await self.telemetry.emit(
             "compaction",
             turn=self.turn_count,
@@ -2084,35 +2083,40 @@ class Agent:
         {"role": "user", "content": SUMMARY_PROMPT}
     ]
     notes = None
+    pre_summary_tokens = self.prompt_tokens
+    async def _compact_remedy(err: str) -> bool:
+      return self.llm.remedy_param(err)
     try:
-      notes = await self.llm.stream_main(
+      notes = await self.llm.complete(
           self.session,
           notes_msgs,
           self.tools,
           "auto",
           self.finish_margin,
+          remedy_fn=_compact_remedy,
+          estimate_fn=self.estimate_prompt_tokens,
           audit_caller="compaction",
           audit_turn=self.turn_count,
           no_think=True,
       )
-      await self.llm.report(self.session, notes)
       if (
           notes.finish not in (None, "repetition_loop")
           and not visible(notes.text)
           and notes.calls
       ):
-        notes = await self.llm.stream_main(
+        notes = await self.llm.complete(
             self.session,
             notes_msgs,
             self.tools,
             "none",
             self.finish_margin,
+            remedy_fn=_compact_remedy,
+            estimate_fn=self.estimate_prompt_tokens,
             audit_caller="compaction_retry",
             audit_turn=self.turn_count,
             no_think=True,
         )
-        await self.llm.report(self.session, notes)
-    except (openai.APIError, StreamCut, asyncio.TimeoutError) as exc:
+    except (openai.APIError, StreamCut, asyncio.TimeoutError, OutOfTime) as exc:
       await self.session.log(
           f"context: notes failed ({str(exc)[:200] or 'out of time'})"
       )
@@ -2122,6 +2126,7 @@ class Agent:
     else:
       text = ""
     if not text:
+      self.prompt_tokens = max(self.prompt_tokens, pre_summary_tokens)
       used_fallback = False
       self.last_compact_fail_turn = self.turn_count
       if force or self.prompt_tokens > int(compact_limit * 0.95):

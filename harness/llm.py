@@ -976,13 +976,19 @@ class LLMRuntime:
         await self.record(session, reply, estimate_fn)
         return reply
       except openai.APIStatusError as exc:
-        if exc.status_code == 400 and remedy_fn and await remedy_fn(str(exc)):
+        if exc.status_code == 400 and (
+            (remedy_fn and await remedy_fn(str(exc)))
+            or self.drop_chat_template_kwargs(str(exc))
+        ):
           continue
         if not (exc.status_code in (408, 409, 429) or exc.status_code >= 500):
           raise
         failure: Exception = exc
       except StreamBadRequest as exc:
-        if remedy_fn and await remedy_fn(str(exc)):
+        if (
+            (remedy_fn and await remedy_fn(str(exc)))
+            or self.drop_chat_template_kwargs(str(exc))
+        ):
           continue
         raise
       except (openai.APIError, StreamCut) as exc:
@@ -1477,6 +1483,18 @@ class LLMRuntime:
       return False
     self.frequency_penalty = {}
     return True
+
+  def remedy_param(self, error: str) -> bool:
+    """Adjusts incompatible request parameters without touching message history."""
+    return bool(
+        self.use_responses(error)
+        or self.use_max_tokens(error)
+        or self.drop_effort(error)
+        or self.drop_temperature(error)
+        or self.drop_frequency_penalty(error)
+        or self.drop_chat_template_kwargs(error)
+        or self.shrink_output(error)
+    )
 
   def drop_chat_template_kwargs(self, error: str) -> bool:
     """Stops sending `chat_template_kwargs` once an endpoint refuses it."""

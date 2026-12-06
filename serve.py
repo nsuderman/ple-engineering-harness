@@ -236,6 +236,8 @@ class Agent:
     self.coverage = review_mod.CheckCoverage()  # T-060
     self.regcov = reqsweep.RegisterCoverage()  # T-064
     self.restored_turn: int = 0
+    self._exit_restored: bool = False
+    self.clean_workspace: bool = False
     self.audit_extensions: int = 0
     self.lean_build_nudged_at: int = 0
     # Time-based run length (see config: HARD_MAX_TURNS / TURN_EXTENSION).
@@ -410,7 +412,12 @@ class Agent:
                                 error=ft_res.get("error", ""))
       self.task_mode = TASK_MODE if TASK_MODE in ("calc", "document") else detect_task_mode(
           self.expected_deliverables(), self.session.instruction or "", len(self.mcp))
-      await self.session.log(f"task mode: {self.task_mode}")
+      self.clean_workspace = (
+          self.task_mode == "document"
+          or bool(self.mcp)
+          or any(p.endswith("/") for p in self.expected_deliverables())
+      )
+      await self.session.log(f"task mode: {self.task_mode}" + (" (clean workspace)" if self.clean_workspace else ""))
       initial_user = self.session.instruction
       if audit_brief:
         initial_user = f"{initial_user}\n\n{audit_brief}"
@@ -473,6 +480,13 @@ class Agent:
       if PROGRESS_STOP:
         system_text = re.sub(r"^- You have about .* minutes in total\..*$",
                              lambda _: PROGRESS_TIME_LINE, system_text, count=1, flags=re.M)
+      if self.clean_workspace:
+        system_text += (
+            f"\n- Workspace hygiene: this workspace is graded as a whole. Put"
+            f" `check_deliverables.py` in `{checker_mod.CLEAN_CHECKER_PATH}` and keep helper"
+            " scripts or temporary notes under `/tmp/_ple_work/`; write only the requested"
+            f" final deliverables in `{self.project_dir}`."
+        )
       self.messages = [
           {"role": "system", "content": system_text},
           {"role": "user", "content": initial_user},
@@ -953,6 +967,14 @@ class Agent:
           and self.stall_rescue(left, missing_now)
       ):
         pass
+      elif (
+          self.turns_since_write >= STALL_STOP_TURNS
+          and not expected
+          and left is not None
+          and left > self.finish_margin + 120
+      ):
+        self.turns_since_write = STALL_GATE_TURNS
+        await self.session.log("stall_stop skipped (no deliverable path detected)")
       elif self.turns_since_write >= STALL_STOP_TURNS:
         await self.session.log(
             f"stop: stalled {self.turns_since_write} turns with no disk"
@@ -1054,13 +1076,17 @@ class Agent:
     return await fulltext.clause_search(
         self.session, **{k: v for k, v in kwargs.items() if k in allowed})
 
+  def checker_file(self) -> str:
+    return checker_mod.checker_path(self.project_dir, clean_workspace=self.clean_workspace)
+
   async def maybe_run_checker(self, expected: list[str], *, force: bool = False) -> str:
     """Runs check_deliverables.py when it or the deliverables changed; returns a note."""
-    fp = await checker_mod.inputs_fingerprint(self.session, self.project_dir, expected)
+    cfile = self.checker_file()
+    fp = await checker_mod.inputs_fingerprint(self.session, self.project_dir, expected, checker_file=cfile)
     if not force and fp and fp == self._checker_fp:
       return ""
     self._checker_fp = fp
-    res = await checker_mod.run_checker(self.session, self.project_dir)
+    res = await checker_mod.run_checker(self.session, self.project_dir, checker_file=cfile)
     fmt = await checker_mod.format_problems(self.session, expected)
     if fmt:
       if not res.get("exists"):  # no model-written checker: the format check stands alone
@@ -1307,8 +1333,25 @@ class Agent:
         + "]"
     )
 
+  async def restore_if_needed(self) -> int:
+    """Restores kept deliverables once if the current ones are missing, failing or poorer."""
+    if self._exit_restored:
+      return self.restored_turn
+    self._exit_restored = True
+    if await self.keeper.at_exit(
+        self,
+        self.expected_deliverables(),
+        bool(self.checker_state.get("passed")) or not self.checker_state.get("exists"),
+    ):
+      self.restored_turn = self.keeper.good_turn
+    return self.restored_turn
+
   async def finish(self, why: str) -> str:
     """Prompts the model for a final summary without tools when budget ends."""
+    try:
+      await self.restore_if_needed()
+    except Exception as exc:  # pylint: disable=broad-except
+      await self.session.log(f"keeper: finish restore failed: {exc!r}"[:300])
     await self.package_safety_net("finish")
     summary = ""
     try:
@@ -1487,6 +1530,12 @@ class Agent:
         found: list[dict[str, str]] = []
         text = await server.call(t["name"], args, images=found)
         self.app_actions.record(self.turn_count, t["name"], args, text)
+        if not str(text or "").lstrip().lower().startswith(("error:", "mcp error")):
+          self.turns_since_write = 0
+          self.gate_read_only = False
+          self.recent_actions.clear()
+          if review_mod.is_app_action(t["name"]):
+            self._wrote_this_turn = True
         text += self.queue_app_images(name, found)
         return await spill_or_clip(
             self.session,
@@ -2223,10 +2272,7 @@ async def solve(session: taskbridge.Session) -> str:
   finally:
     try:
       # without a checker only hard losses (missing files or members, lost rows) restore
-      if await agent.keeper.at_exit(agent, agent.expected_deliverables(),
-                                    bool(agent.checker_state.get("passed"))
-                                    or not agent.checker_state.get("exists")):
-        agent.restored_turn = agent.keeper.good_turn
+      await agent.restore_if_needed()
     except Exception as exc:  # pylint: disable=broad-except
       await agent.session.log(f"keeper: exit check failed: {exc!r}"[:300])
     await agent.package_safety_net("exit")

@@ -367,7 +367,8 @@ class RequirementsReview:
           agent.session, REVIEW_SYSTEM,
           "Task statement:\n" + (agent.session.instruction or "")[:24_000]
           + "\n\nDigest of the deliverables on disk:\n" + d,
-          max_tokens=6000, finish_margin=agent.finish_margin,
+          max_tokens=12000, finish_margin=agent.finish_margin,
+          reasoning_effort="low", remedy_fn=getattr(agent, "remedy", None),
           audit_caller=f"review:{reason}", audit_turn=agent.turn_count)
     except Exception as exc:  # pylint: disable=broad-except
       await agent.session.log(f"review: failed ({str(exc)[:160]})")
@@ -398,7 +399,8 @@ class RequirementsReview:
           agent.session, BOARD_SYSTEM,
           "Task statement:\n" + (agent.session.instruction or "")[:24_000]
           + "\n\nDigest of the deliverables on disk:\n" + d + reference_list(self.req_list),
-          max_tokens=6000, finish_margin=agent.finish_margin,
+          max_tokens=12000, finish_margin=agent.finish_margin,
+          reasoning_effort="low", remedy_fn=getattr(agent, "remedy", None),
           audit_caller="review:board", audit_turn=agent.turn_count)
     except Exception as exc:  # pylint: disable=broad-except
       await agent.session.log(f"board: failed ({str(exc)[:160]})")
@@ -584,7 +586,8 @@ class CheckCoverage:
           agent.session, COVERAGE_SYSTEM,
           "Task statement:\n" + (agent.session.instruction or "")[:24_000]
           + f"\n\nCheck script {path}:\n" + script,
-          max_tokens=6000, finish_margin=agent.finish_margin,
+          max_tokens=12000, finish_margin=agent.finish_margin,
+          reasoning_effort="low", remedy_fn=getattr(agent, "remedy", None),
           audit_caller="review:coverage", audit_turn=agent.turn_count)
     except Exception as exc:  # pylint: disable=broad-except
       await agent.session.log(f"coverage: failed ({str(exc)[:160]})")

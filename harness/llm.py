@@ -834,7 +834,7 @@ class LLMRuntime:
     self.max_output = self.output_limit()
     use_no_think = bool(no_think and self.allow_chat_template_kwargs)
     self._last_main_used_no_think = use_no_think
-    light = bool(self.light_think) and not use_no_think
+    light = bool(self.light_think or no_think) and not use_no_think
     effort = dict(self.effort)
     if light and effort.get("reasoning_effort") not in (None, "minimal", "low"):
       effort["reasoning_effort"] = "low"
@@ -1038,7 +1038,7 @@ class LLMRuntime:
           use_no_think = bool(no_think and self.allow_chat_template_kwargs)
           effort_opt: dict[str, Any] = {}
           if not use_no_think and self.effort:
-            re_val = reasoning_effort or self.effort.get("reasoning_effort")
+            re_val = "low" if no_think else (reasoning_effort or self.effort.get("reasoning_effort"))
             if re_val:
               effort_opt = {"reasoning_effort": re_val}
           if self.responses:
@@ -1237,18 +1237,28 @@ class LLMRuntime:
       remedy_fn: Any = None,
       audit_caller: str = "worker",
       audit_turn: int = 0,
+      reasoning_effort: str | None = None,
   ) -> str:
     """Runs a tool-free parallel LLM worker call with loop cutoff and metering."""
     msgs = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_prompt},
     ]
-    cap = min(max_tokens, self.output_limit())
-    for _ in range(3):
+    for attempt in range(3):
+      cap = min(max_tokens, self.output_limit())
       reply = Reply()
       t0 = time.monotonic()
       try:
         async def _run_worker() -> None:
+          use_no_think = bool(no_think and self.allow_chat_template_kwargs)
+          effort_opt: dict[str, Any] = {}
+          if not use_no_think and self.effort:
+            if reasoning_effort:
+              effort_opt = {"reasoning_effort": reasoning_effort}
+            elif no_think:
+              effort_opt = {"reasoning_effort": "low"}
+            else:
+              effort_opt = dict(self.effort)
           if self.responses:
             await self._consume_responses_stream(
                 reply,
@@ -1256,11 +1266,10 @@ class LLMRuntime:
                 [],
                 "none",
                 cap,
-                reasoning_effort=self.effort.get("reasoning_effort"),
+                reasoning_effort=effort_opt.get("reasoning_effort"),
                 require_nonempty_tools=True,
             )
             return
-          use_no_think = bool(no_think and self.allow_chat_template_kwargs)
           call_kwargs: dict[str, Any] = {
               "model": MODEL,
               "messages": marked(msgs),
@@ -1275,7 +1284,7 @@ class LLMRuntime:
                 "chat_template_kwargs": {"enable_thinking": False}
             }
           else:
-            call_kwargs.update(self.effort)
+            call_kwargs.update(effort_opt)
           await self._consume_chat_stream(
               reply, call_kwargs, check_tool_args=False, close_on_loop=False
           )
@@ -1287,6 +1296,8 @@ class LLMRuntime:
             else max(25, min(480, int(left_now - finish_margin)))
         )
         await asyncio.wait_for(_run_worker(), tmo)
+        if reply.finish is None:
+          raise StreamCut("worker stream ended without a finish reason")
         await self.report(session, reply)
         await self._log_audit(
             session,
@@ -1308,7 +1319,7 @@ class LLMRuntime:
                 f" chars, finish={reply.finish})"
             )
         return text_out
-      except openai.APIStatusError as exc:
+      except (openai.APIStatusError, StreamBadRequest) as exc:
         err_str = str(exc)
         await self._log_audit(
             session,
@@ -1320,9 +1331,12 @@ class LLMRuntime:
             tool_choice="none",
             tools_count=0,
             no_think=no_think,
-            error=f"APIStatusError {exc.status_code}: {err_str}",
+            error=f"{type(exc).__name__}: {err_str}",
         )
-        if exc.status_code == 400:
+        is_bad = isinstance(exc, StreamBadRequest) or (
+            isinstance(exc, openai.APIStatusError) and exc.status_code == 400
+        )
+        if is_bad:
           if (
               no_think
               and self.allow_chat_template_kwargs
@@ -1337,8 +1351,50 @@ class LLMRuntime:
             continue
           if remedy_fn and await remedy_fn(err_str):
             continue
+          async with self._param_lock:
+            fixed = bool(
+                self.use_responses(err_str)
+                or self.use_max_tokens(err_str)
+                or self.drop_effort(err_str)
+                or self.drop_temperature(err_str)
+                or self.drop_frequency_penalty(err_str)
+                or self.drop_chat_template_kwargs(err_str)
+                or self.shrink_output(err_str)
+            )
+          if fixed:
+            continue
+        if isinstance(exc, openai.APIStatusError) and (
+            exc.status_code in (408, 409, 429) or exc.status_code >= 500
+        ):
+          wait = 5 if attempt == 0 else 15
+          left_now = session.time_left()
+          if attempt < 2 and (left_now is None or left_now > finish_margin + wait + 15):
+            await asyncio.sleep(wait)
+            continue
         await session.log(
-            f"parallel_worker status error: {exc.status_code} {str(exc)[:180]}"
+            f"parallel_worker status error: {getattr(exc, 'status_code', 400)} {err_str[:180]}"
+        )
+        return ""
+      except (StreamCut, openai.APIConnectionError, openai.APITimeoutError) as exc:
+        await self._log_audit(
+            session,
+            caller=audit_caller,
+            turn=audit_turn,
+            messages=msgs,
+            reply=reply,
+            elapsed_s=time.monotonic() - t0,
+            tool_choice="none",
+            tools_count=0,
+            no_think=no_think,
+            error=f"{type(exc).__name__}: {exc}",
+        )
+        wait = 5 if attempt == 0 else 15
+        left_now = session.time_left()
+        if attempt < 2 and (left_now is None or left_now > finish_margin + wait + 15):
+          await asyncio.sleep(wait)
+          continue
+        await session.log(
+            f"parallel_worker error: {type(exc).__name__}: {str(exc)[:180]}"
         )
         return ""
       except (

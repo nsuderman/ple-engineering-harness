@@ -32,8 +32,11 @@ CHECKER_NAME = "check_deliverables.py"
 CHECKER_TIMEOUT_SEC = 90
 
 
-def checker_path(project_dir: str) -> str:
-  return posixpath.join(project_dir, CHECKER_NAME)
+CLEAN_CHECKER_PATH = "/tmp/_ple_vault/check_deliverables.py"
+
+
+def checker_path(project_dir: str, clean_workspace: bool = False) -> str:
+  return CLEAN_CHECKER_PATH if clean_workspace else posixpath.join(project_dir, CHECKER_NAME)
 
 
 _FP_SCRIPT = r'''
@@ -64,14 +67,16 @@ print("FP:" + hashlib.sha1("|".join(parts).encode()).hexdigest()[:16])
 '''
 
 
-async def inputs_fingerprint(session: Any, project_dir: str, expected: list[str]) -> str:
+async def inputs_fingerprint(session: Any, project_dir: str, expected: list[str],
+                             *, checker_file: str | None = None) -> str:
   """Fingerprint of the checker, the expected deliverables and every file in their folders.
 
   Deliverables are usually staged as loose files beside the expected archive, so watching only
   the expected paths would miss most changes.
   """
   code = base64.b64encode(_FP_SCRIPT.encode()).decode()
-  arg = base64.b64encode(json.dumps([checker_path(project_dir), *expected]).encode()).decode()
+  checkers = [c for c in dict.fromkeys([checker_file, checker_path(project_dir)]) if c]
+  arg = base64.b64encode(json.dumps([*checkers, *expected]).encode()).decode()
   cmd = (f"python3 -c \"import base64,sys; sys.argv=['f', base64.b64decode('{arg}').decode()];"
          f" exec(base64.b64decode('{code}').decode())\"")
   try:
@@ -84,14 +89,27 @@ async def inputs_fingerprint(session: Any, project_dir: str, expected: list[str]
   return ""
 
 
-async def run_checker(session: Any, project_dir: str, timeout: int = CHECKER_TIMEOUT_SEC) -> dict[str, Any]:
+async def run_checker(session: Any, project_dir: str, timeout: int = CHECKER_TIMEOUT_SEC,
+                      *, checker_file: str | None = None) -> dict[str, Any]:
   """Runs the checker; returns {exists, passed, exit_code, output, fails}. Never raises."""
-  path = checker_path(project_dir)
-  cmd = (
-      f"cd {shlex.quote(project_dir)} && if [ -f {CHECKER_NAME} ]; then"
-      f" timeout {int(timeout)} python3 {CHECKER_NAME} 2>&1; echo \"__CHECK_EXIT__=$?\";"
-      " else echo __NO_CHECKER__; fi"
-  )
+  default_path = checker_path(project_dir)
+  primary = checker_file or default_path
+  if primary != default_path:
+    cmd = (
+        f"cd {shlex.quote(project_dir)} && if [ -f {shlex.quote(primary)} ]; then"
+        f" echo __CHECK_USED__=primary; timeout {int(timeout)} python3 {shlex.quote(primary)} 2>&1;"
+        " echo \"__CHECK_EXIT__=$?\";"
+        f" elif [ -f {CHECKER_NAME} ]; then"
+        f" echo __CHECK_USED__=fallback; timeout {int(timeout)} python3 {CHECKER_NAME} 2>&1;"
+        " echo \"__CHECK_EXIT__=$?\"; else echo __NO_CHECKER__; fi"
+    )
+  else:
+    cmd = (
+        f"cd {shlex.quote(project_dir)} && if [ -f {CHECKER_NAME} ]; then"
+        f" timeout {int(timeout)} python3 {CHECKER_NAME} 2>&1; echo \"__CHECK_EXIT__=$?\";"
+        " else echo __NO_CHECKER__; fi"
+    )
+  path = primary
   try:
     res = await session.exec(cmd, timeout + 15)
   except Exception as exc:  # pylint: disable=broad-except
@@ -103,7 +121,11 @@ async def run_checker(session: Any, project_dir: str, timeout: int = CHECKER_TIM
   code = None
   body_lines = []
   for line in out.splitlines():
-    if line.startswith("__CHECK_EXIT__="):
+    if line == "__CHECK_USED__=primary":
+      path = primary
+    elif line == "__CHECK_USED__=fallback":
+      path = default_path
+    elif line.startswith("__CHECK_EXIT__="):
       try:
         code = int(line.split("=", 1)[1])
       except ValueError:
@@ -325,7 +347,7 @@ async def format_problems(session: Any, expected: list[str]) -> dict[str, list[s
   return {}
 
 
-LOCAL_IFC_MAX_BYTES = 25_000_000
+LOCAL_IFC_MAX_BYTES = 10_000_000
 
 
 async def _check_ifc_here(session: Any, found: dict[str, list[str]]) -> dict[str, list[str]]:
@@ -347,12 +369,10 @@ async def _check_ifc_here(session: Any, found: dict[str, list[str]]) -> dict[str
 
 async def _local_format(session: Any, path: str) -> list[str]:
   try:
-    res = await session.exec(
-        f"[ $(stat -c %s {shlex.quote(path)}) -le {LOCAL_IFC_MAX_BYTES} ] && base64 -w0 {shlex.quote(path)}", 60)
-    data = base64.b64decode((res.get("output") or "").strip() or b"", validate=False)
+    data = await session.read_file(path)
   except Exception:  # pylint: disable=broad-except
     return []
-  if not data:
+  if not data or len(data) > LOCAL_IFC_MAX_BYTES:
     return []
   with tempfile.TemporaryDirectory(prefix="ple-fmt-") as tmp:
     local = os.path.join(tmp, os.path.basename(path) or "deliverable")

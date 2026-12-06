@@ -87,3 +87,9 @@ reject the whole file on any violation, so a valid file matters more than any de
    from the written file, not from coordinates or property values your builder also stored: those
    agree with the builder even when the geometry is wrong (for example, a unit slip that scales
    the solids by 1000).
+7. **Full-model clash hygiene:** Run clash detection across **every** `IfcProduct` with geometry in
+   the written file (including `IfcBuildingElementProxy` supports, fittings, and terminations), not
+   only primary runs or conduits. Check both solid overlaps and zero-gap coplanar touching
+   (`clearance <= 0`) between non-joined elements: leave an explicit positive separation (e.g.
+   `>= 2–5 mm`) between adjacent distinct solids so coplanar faces cannot trip a mesh/BVH
+   hard-clash gate, and avoid adding unrequested proxy geometry that can introduce clashes.

@@ -144,7 +144,7 @@ async def run_checker(session: Any, project_dir: str, timeout: int = CHECKER_TIM
 # ifcopenshell.validate (attributes and the schema's EXPRESS WHERE rules), JSON with json.load, Office files and archives with zipfile. A format
 # whose validator is not installed is skipped. Prints one JSON object {path: [problems]}.
 _FORMAT_PY = r'''
-import ast, importlib.util, io, json, os, re, sys, tempfile, zipfile
+import ast, csv, html, importlib.util, io, json, os, re, sys, tempfile, zipfile
 from collections import Counter
 # Placeholder content: graders score what is in a deliverable, and a stub passes schema checks
 # while shipping empty tables or placeholder prose instead of real engineering content.
@@ -185,6 +185,88 @@ def stub_problems(name, raw):
                 return ["empty text file: it looks like a placeholder"]
         elif len(body) < 40:
             return [f"almost no text ({len(body)} characters besides headings): it looks like a placeholder"]
+    return []
+_REG_VAL_COLS = frozenset({"value", "limit", "limit_value", "requirement_value"})
+_REG_UNIT_COLS = frozenset({"unit", "units"})
+def _col_idx(ref, fallback):
+    m = re.match(r"([A-Za-z]+)", ref or "")
+    if not m:
+        return fallback
+    n = 0
+    for ch in m.group(1).upper():
+        n = n * 26 + (ord(ch) - 64)
+    return n - 1
+def _xlsx_tables(raw):
+    z = zipfile.ZipFile(io.BytesIO(raw))
+    names = z.namelist()
+    shared = []
+    if "xl/sharedStrings.xml" in names:
+        x = z.read("xl/sharedStrings.xml").decode("utf-8", "replace")
+        shared = [html.unescape(re.sub(r"<[^>]+>", "", si)) for si in re.findall(r"<si\b[^>]*>(.*?)</si>", x, re.S)]
+    sheets = sorted((m for m in names if m.startswith("xl/worksheets/sheet") and m.endswith(".xml")),
+                    key=lambda m: (len(m), m))
+    out = []
+    for m in sheets[:40]:
+        x = z.read(m).decode("utf-8", "replace")
+        rows = []
+        for r in re.findall(r"<row\b[^>]*>(.*?)</row>", x, re.S):
+            cells, next_i = {}, 0
+            for attrs, body in re.findall(r"<c\b([^>]*)>(.*?)</c>", r, re.S):
+                rm = re.search(r'\br="([^"]+)"', attrs)
+                idx = _col_idx(rm.group(1) if rm else "", next_i)
+                next_i = idx + 1
+                t = re.search(r"<t[^>]*>(.*?)</t>", body, re.S)
+                v = re.search(r"<v>(.*?)</v>", body, re.S)
+                val = t.group(1) if t else (v.group(1) if v else "")
+                if 't="s"' in attrs and val.isdigit() and int(val) < len(shared):
+                    val = shared[int(val)]
+                else:
+                    val = html.unescape(val)
+                cells[idx] = val
+            if cells:
+                w = max(cells) + 1
+                rows.append([cells.get(i, "") for i in range(w)])
+        out.append(rows)
+    return out
+def register_problems(name, raw):
+    n = name.lower()
+    if not n.endswith((".csv", ".tsv", ".xlsx", ".xlsm")):
+        return []
+    try:
+        if n.endswith((".csv", ".tsv")):
+            delim = "\t" if n.endswith(".tsv") else ","
+            tables = [list(csv.reader(io.StringIO(raw.decode("utf-8", "replace")), delimiter=delim))]
+        else:
+            tables = _xlsx_tables(raw)
+    except Exception:
+        return []
+    for rows in tables:
+        nonempty = [r for r in rows if any(str(c).strip() for c in r)]
+        hdr_pos, vcol, ucol, vhdr = None, None, None, "value"
+        for i, row in enumerate(nonempty[:5]):
+            norm = [str(c).strip().lower() for c in row]
+            vi = next((k for k, h in enumerate(norm) if h in _REG_VAL_COLS), None)
+            ui = next((k for k, h in enumerate(norm) if h in _REG_UNIT_COLS), None)
+            if vi is not None and ui is not None:
+                hdr_pos, vcol, ucol, vhdr = i, vi, ui, str(row[vi]).strip()
+                break
+        if hdr_pos is None:
+            continue
+        bad = []
+        for row in nonempty[hdr_pos + 1:]:
+            val = str(row[vcol]).strip() if vcol < len(row) else ""
+            if ";" not in val:
+                continue
+            segs = [s.strip() for s in val.split(";") if s.strip()]
+            if len(segs) < 2:
+                continue
+            unit = str(row[ucol]).strip() if ucol < len(row) else ""
+            unit_compound = ";" in unit and len([u for u in unit.split(";") if u.strip()]) >= 2
+            code_or_num = sum(1 for s in segs if any(c.isdigit() for c in s) or len(s) <= 32) >= 2
+            if unit_compound or code_or_num:
+                bad.append(val[:60])
+        if len(bad) >= 3:
+            return [f"register table has {len(bad)} rows packing multiple values into one '{vhdr}' cell (e.g. {bad[0]!r}); split compound clauses into separate atomic rows with one requirement, one scalar value, and one unit per row"]
     return []
 NO_IFC = "__NO_IFCOPENSHELL__"  # this Python cannot check IFC: the harness checks the file on its side
 def ifc_problems(path):
@@ -342,17 +424,25 @@ for f in files:
     probs = check(f, f)
     if not probs:
         try:
-            probs += stub_problems(f, open(f, "rb").read())
+            raw = open(f, "rb").read()
+            probs += stub_problems(f, raw)
+            if not probs:
+                probs += register_problems(f, raw)
         except Exception:
             pass
     if f.lower().endswith(".zip") and not probs:
         try:
             z = zipfile.ZipFile(f)
             for m in z.namelist()[:200]:
-                if not m.endswith("/") and m.lower().endswith((".ifc", ".json", ".xlsx", ".xlsm", ".docx", ".pptx")):
-                    probs += [f"member {m}: {x}" for x in check(m, z.read(m))]
-                if not m.endswith("/"):
-                    probs += [f"member {m}: {x}" for x in stub_problems(m, z.read(m))]
+                if m.endswith("/"):
+                    continue
+                mraw = z.read(m)
+                if m.lower().endswith((".ifc", ".json", ".xlsx", ".xlsm", ".docx", ".pptx")):
+                    probs += [f"member {m}: {x}" for x in check(m, mraw)]
+                mprobs = stub_problems(m, mraw)
+                if not mprobs:
+                    mprobs = register_problems(m, mraw)
+                probs += [f"member {m}: {x}" for x in mprobs]
         except Exception:
             pass
     if probs:

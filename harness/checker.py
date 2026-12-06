@@ -339,17 +339,27 @@ def ifc_geometry_problems(f):
     except Exception:
         return out
     prods = [p for p in f.by_type("IfcProduct") if getattr(p, "Representation", None)][:GEOM_MAX_PRODUCTS]
-    t0, failed, first, flow_boxes = time.time(), 0, "", []
+    t0, failed, first, flow_elems, wall_boxes, eq_boxes = time.time(), 0, "", [], [], []
     for p in prods:
         if time.time() - t0 > GEOM_BUDGET_SEC:
             break
         try:
             sh = ifcopenshell.geom.create_shape(settings, p)
-            if p.is_a("IfcFlowSegment") and len(flow_boxes) < 200:
+            if p.is_a("IfcFlowSegment") and len(flow_elems) < 200:
+                flow_elems.append(p)
+            is_wall = p.is_a("IfcWall") and len(wall_boxes) < 100
+            is_eq = (p.is_a("IfcUnitaryEquipment") or p.is_a("IfcElectricDistributionBoard")) and len(eq_boxes) < 100
+            if is_wall or is_eq:
                 v = getattr(getattr(sh, "geometry", None), "verts", None)
                 if v:
                     xs, ys, zs = v[0::3], v[1::3], v[2::3]
-                    flow_boxes.append((p, (min(xs), max(xs), min(ys), max(ys), min(zs), max(zs))))
+                    box = (min(xs), max(xs), min(ys), max(ys), min(zs), max(zs))
+                    if is_wall:
+                        # Thin straight wall panels only; skip wide room-enclosing shells
+                        if min(box[1] - box[0], box[3] - box[2]) < 1.0:
+                            wall_boxes.append((p, box))
+                    else:
+                        eq_boxes.append((p, box))
         except Exception as e:
             failed += 1
             if not first:
@@ -357,23 +367,49 @@ def ifc_geometry_problems(f):
     if failed:
         out.insert(0, f"{failed} of {len(prods)} products with a shape representation have geometry an IFC reader"
                       f" cannot build (ifcopenshell.geom), e.g. {first}")
-    elif len(flow_boxes) >= 2:
-        overlaps = []
-        for i in range(len(flow_boxes)):
-            p1, b1 = flow_boxes[i]
-            for j in range(i + 1, len(flow_boxes)):
-                p2, b2 = flow_boxes[j]
-                ov = min(min(b1[1], b2[1]) - max(b1[0], b2[0]),
-                         min(b1[3], b2[3]) - max(b1[2], b2[2]),
-                         min(b1[5], b2[5]) - max(b1[4], b2[4]))
-                if ov > 0.002:
-                    ov_mm = round(ov * 1000, 1)
-                    overlaps.append((ov_mm, f"{(p1.Name or p1.is_a())[:30]} x {(p2.Name or p2.is_a())[:30]} ({ov_mm} mm)"))
-        if overlaps:
-            overlaps.sort(key=lambda x: -x[0])
-            out.append(f"{len(overlaps)} overlapping IfcFlowSegment pairs (>2 mm solid overlap, e.g. "
-                       + ", ".join(d for _, d in overlaps[:3])
-                       + "); trim branch endpoints to the outer face of trunks/headers so solids do not penetrate")
+    else:
+        if len(flow_elems) >= 2:
+            try:
+                tree = ifcopenshell.geom.tree()
+                t_settings = ifcopenshell.geom.settings()
+                it = ifcopenshell.geom.iterator(t_settings, f, 2, include=flow_elems)
+                if it.initialize():
+                    while True:
+                        tree.add_element(it.get())
+                        if not it.next():
+                            break
+                res = tree.clash_collision_many(flow_elems, flow_elems, allow_touching=False)
+                seen_pairs, pairs = set(), []
+                for r in res:
+                    a = f.by_id(r.a.get_argument(0))
+                    b = f.by_id(r.b.get_argument(0))
+                    if a.id() != b.id():
+                        k = (min(a.id(), b.id()), max(a.id(), b.id()))
+                        if k not in seen_pairs:
+                            seen_pairs.add(k)
+                            pairs.append(f"{(a.Name or a.is_a())[:30]} x {(b.Name or b.is_a())[:30]}")
+                if pairs:
+                    pairs.sort()
+                    out.append(f"{len(pairs)} colliding IfcFlowSegment pairs (3D mesh BVH, e.g. "
+                               + ", ".join(pairs[:3])
+                               + "); trim branch endpoints back from trunk outer faces with >=2 mm positive clearance so meshes do not penetrate")
+            except Exception:
+                pass
+        if eq_boxes and wall_boxes:
+            eq_wall = []
+            for p1, b1 in eq_boxes:
+                for p2, b2 in wall_boxes:
+                    ov = min(min(b1[1], b2[1]) - max(b1[0], b2[0]),
+                             min(b1[3], b2[3]) - max(b1[2], b2[2]),
+                             min(b1[5], b2[5]) - max(b1[4], b2[4]))
+                    if ov >= -0.0001:
+                        ov_mm = round(ov * 1000, 1)
+                        eq_wall.append((ov_mm, f"{(p1.Name or p1.is_a())[:30]} x {(p2.Name or p2.is_a())[:30]} ({ov_mm} mm)"))
+            if eq_wall:
+                eq_wall.sort(key=lambda x: -x[0])
+                out.append(f"{len(eq_wall)} equipment-to-wall touching/overlapping pairs (e.g. "
+                           + ", ".join(d for _, d in eq_wall[:3])
+                           + "); offset equipment at least 2-5 mm clear of wall faces to avoid zero-gap BVH clashes")
     return out
 def py_problems(src, path):
     try:

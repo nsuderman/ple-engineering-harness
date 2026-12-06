@@ -244,11 +244,14 @@ class Keeper:
       for p in grown:
         self.peak[p], self.peak_turn[p] = now[p], agent.turn_count
     if not pairs:
+      self.warned_peak = ""  # recovered: a later drop warns again
       return ""
     lost = [x for _, x in pairs]
     turns = sorted({self.peak_turn.get(p, 0) for p, _ in pairs})
     await agent.telemetry.emit("peak_regression", turn=agent.turn_count, lost=lost[:8], peak_turns=turns)
-    key = "|".join(lost)
+    # once per set of files below their peak, not per exact numbers: it25 tried several small test
+    # files at the deliverable path (47, 50, 48 lines) and each one repeated the warning
+    key = "|".join(sorted({p for p, _ in pairs}))
     if key == self.warned_peak:
       return ""
     self.warned_peak = key

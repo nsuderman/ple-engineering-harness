@@ -93,3 +93,8 @@ reject the whole file on any violation, so a valid file matters more than any de
    (`clearance <= 0`) between non-joined elements: leave an explicit positive separation (e.g.
    `>= 2–5 mm`) between adjacent distinct solids so coplanar faces cannot trip a mesh/BVH
    hard-clash gate, and avoid adding unrequested proxy geometry that can introduce clashes.
+   - At every T-junction or branch connection, trim the branch segment endpoint back to the **outer face**
+     of the trunk (`± half_width` or `± radius`, plus `>= 2 mm` clearance if required) — never start
+     a branch at the trunk centerline, or the overlapping solids will fail hard-clash gates.
+   - Keep `>= 2–5 mm` clearance between equipment/enclosures and adjacent walls, columns, or slabs so
+     coplanar faces cannot register as zero-clearance (`0 mm`) BVH clashes.

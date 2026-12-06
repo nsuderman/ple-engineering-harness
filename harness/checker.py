@@ -329,15 +329,27 @@ def ifc_geometry_problems(f):
             break
     try:
         settings = ifcopenshell.geom.settings()
+        try:
+            settings.set(settings.USE_WORLD_COORDS, True)
+        except Exception:
+            try:
+                settings.set("use-world-coords", True)
+            except Exception:
+                pass
     except Exception:
         return out
     prods = [p for p in f.by_type("IfcProduct") if getattr(p, "Representation", None)][:GEOM_MAX_PRODUCTS]
-    t0, failed, first = time.time(), 0, ""
+    t0, failed, first, flow_boxes = time.time(), 0, "", []
     for p in prods:
         if time.time() - t0 > GEOM_BUDGET_SEC:
             break
         try:
-            ifcopenshell.geom.create_shape(settings, p)
+            sh = ifcopenshell.geom.create_shape(settings, p)
+            if p.is_a("IfcFlowSegment") and len(flow_boxes) < 200:
+                v = getattr(getattr(sh, "geometry", None), "verts", None)
+                if v:
+                    xs, ys, zs = v[0::3], v[1::3], v[2::3]
+                    flow_boxes.append((p, (min(xs), max(xs), min(ys), max(ys), min(zs), max(zs))))
         except Exception as e:
             failed += 1
             if not first:
@@ -345,6 +357,23 @@ def ifc_geometry_problems(f):
     if failed:
         out.insert(0, f"{failed} of {len(prods)} products with a shape representation have geometry an IFC reader"
                       f" cannot build (ifcopenshell.geom), e.g. {first}")
+    elif len(flow_boxes) >= 2:
+        overlaps = []
+        for i in range(len(flow_boxes)):
+            p1, b1 = flow_boxes[i]
+            for j in range(i + 1, len(flow_boxes)):
+                p2, b2 = flow_boxes[j]
+                ov = min(min(b1[1], b2[1]) - max(b1[0], b2[0]),
+                         min(b1[3], b2[3]) - max(b1[2], b2[2]),
+                         min(b1[5], b2[5]) - max(b1[4], b2[4]))
+                if ov > 0.002:
+                    ov_mm = round(ov * 1000, 1)
+                    overlaps.append((ov_mm, f"{(p1.Name or p1.is_a())[:30]} x {(p2.Name or p2.is_a())[:30]} ({ov_mm} mm)"))
+        if overlaps:
+            overlaps.sort(key=lambda x: -x[0])
+            out.append(f"{len(overlaps)} overlapping IfcFlowSegment pairs (>2 mm solid overlap, e.g. "
+                       + ", ".join(d for _, d in overlaps[:3])
+                       + "); trim branch endpoints to the outer face of trunks/headers so solids do not penetrate")
     return out
 def py_problems(src, path):
     try:

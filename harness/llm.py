@@ -45,6 +45,9 @@ CHANNEL_BLOCK_RE = re.compile(
     r"<\|channel>thought\b.*?(?:<channel\|>|$)|<\|channel>.*?<channel\|>|<\|/?channel\|?>",
     re.S,
 )
+_CONTENT_FILTER_RE = re.compile(
+    r"content_filter|content[ _]management[ _]policy|jailbreak", re.I
+)
 LLM_AUDIT_PATH = "/tmp/_ple_vault/llm_audit.jsonl"
 
 
@@ -958,6 +961,7 @@ class LLMRuntime:
     """Streams one main-agent completion with retries and auto-remedy."""
     waits = iter(RETRY_WAITS)
     tries = 0
+    cf_tries = 0
     while True:
       try:
         reply = await self.stream_main(
@@ -976,21 +980,35 @@ class LLMRuntime:
         await self.record(session, reply, estimate_fn)
         return reply
       except openai.APIStatusError as exc:
+        err_str = str(exc)
         if exc.status_code == 400 and (
-            (remedy_fn and await remedy_fn(str(exc)))
-            or self.drop_chat_template_kwargs(str(exc))
+            (remedy_fn and await remedy_fn(err_str))
+            or self.drop_chat_template_kwargs(err_str)
         ):
           continue
-        if not (exc.status_code in (408, 409, 429) or exc.status_code >= 500):
-          raise
-        failure: Exception = exc
-      except StreamBadRequest as exc:
         if (
-            (remedy_fn and await remedy_fn(str(exc)))
-            or self.drop_chat_template_kwargs(str(exc))
+            exc.status_code == 400
+            and cf_tries < 3
+            and _CONTENT_FILTER_RE.search(err_str)
+        ):
+          cf_tries += 1
+          failure = exc
+        elif not (exc.status_code in (408, 409, 429) or exc.status_code >= 500):
+          raise
+        else:
+          failure = exc
+      except StreamBadRequest as exc:
+        err_str = str(exc)
+        if (
+            (remedy_fn and await remedy_fn(err_str))
+            or self.drop_chat_template_kwargs(err_str)
         ):
           continue
-        raise
+        if cf_tries < 3 and _CONTENT_FILTER_RE.search(err_str):
+          cf_tries += 1
+          failure = exc
+        else:
+          raise
       except (openai.APIError, StreamCut) as exc:
         failure = exc
       # After the schedule, keep retrying at its longest wait while time remains (an outage or
@@ -1203,6 +1221,11 @@ class LLMRuntime:
               fixed = True
           if fixed:
             continue
+          if _CONTENT_FILTER_RE.search(err_str) and attempt < 2:
+            wait = 5 if attempt == 0 else 12
+            if deadline - time.monotonic() > wait + 10:
+              await asyncio.sleep(wait)
+              continue
           raise
         if isinstance(exc, openai.APIStatusError) and (
             exc.status_code in (408, 409, 429) or exc.status_code >= 500
@@ -1369,6 +1392,12 @@ class LLMRuntime:
             )
           if fixed:
             continue
+          if _CONTENT_FILTER_RE.search(err_str):
+            wait = 5 if attempt == 0 else 15
+            left_now = session.time_left()
+            if attempt < 2 and (left_now is None or left_now > finish_margin + wait + 15):
+              await asyncio.sleep(wait)
+              continue
         if isinstance(exc, openai.APIStatusError) and (
             exc.status_code in (408, 409, 429) or exc.status_code >= 500
         ):

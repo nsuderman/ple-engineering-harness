@@ -524,11 +524,15 @@ limit than the task states: numeric limits, clearances, heights, separations, se
 counts, capacities, coverage rules, pass/fail gates, optimization or selection objectives (e.g.
 minimum total cost/weight/energy or maximum savings/efficiency across feasible alternatives), required
 fields or members.
+A check script runs in local bash without access to connected-app (MCP) tools or credentials.
+Do not list requirements that live only inside connected apps (records, tickets, work packages,
+emails, calendar events, or external API state); list only requirements verifiable from files
+on disk.
 Be concrete: quote the task's words and its limit, and say what the script checks instead, if anything.
 Do not list prose quality, formatting or style. Do not suggest values, designs or solutions.
 
 Reply with at most 10 lines, most important first, each starting with "- ". If the script tests every
-hard requirement the task states, reply exactly: COVERED"""
+hard requirement verifiable on disk, reply exactly: COVERED"""
 SCRIPT_LIMIT = 16_000  # characters of the check script sent to the reader
 
 
@@ -544,9 +548,10 @@ def coverage_message(gaps: list[str], path: str, turn: int) -> str:
           f" script {path} and found stated requirements it does not test:\n"
           + "\n".join(f"- {g}" for g in gaps)
           + "\nA check that passes while a stated requirement is untested can hide a failing gate."
-          " Add a test for each one to the check script (computed from the deliverables, not a"
-          " constant), run it, and fix what fails. If one is not a real requirement, say why in one"
-          " line and move on.]")
+          " Add a test for each one to the check script (computed from the deliverable files on"
+          " disk, not a constant — verify connected-app state via MCP tools rather than calling"
+          " app APIs from the script), run it, and fix what fails. If one is not a real"
+          " requirement, say why in one line and move on.]")
 
 
 class CheckCoverage:

@@ -88,8 +88,10 @@ deliverable change and shows you the result; you cannot finish while it fails.
 - If the task leaves an output format open, use one graders can read directly: .docx, .xlsx, .pdf, .md, .csv or .json.
 
 When all deliverables are verified on disk and the checker passes, answer without calling a tool. The graders read this \
-answer: start with your determination or answer to the task's question, then the key figures with units, the exact path \
-of every output file, and any app/record actions you took (with their IDs)."""
+answer alongside your files — write a complete, self-contained engineering summary (never just a brief status or \
+verification note): start with your determination or answer to the task's question, then every key finding, governing \
+citation, and calculated figure with units, required actions/blockers if any, the exact path of every output file, and \
+any app/record actions you took (with their IDs)."""
 
 WORKFLOW_CALC = """Workflow (calculation / design package). The harness tracks the step in `/tmp/_ple_vault/STATE.json`:
 1. `contract`: write `/tmp/_ple_vault/CONTRACT.json` (deliverable schema, governing overrides, hard constraints, objective, \

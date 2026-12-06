@@ -146,6 +146,7 @@ _IMAGE_ERROR_RE = re.compile(
 
 
 CUT_REASONING_KEEP = 4000  # chars of a cut-off reasoning carried into the retry turn
+THIN_FINAL_MIN_CHARS = 1200  # minimum non-trivial final summary length before one expansion prompt
 
 
 def cut_reasoning_note(reasoning: str, keep: int = CUT_REASONING_KEEP) -> str:
@@ -239,6 +240,7 @@ class Agent:
     self._exit_restored: bool = False
     self.clean_workspace: bool = False
     self._trivial_task: bool = False
+    self._thin_final_refused: bool = False
     self.audit_extensions: int = 0
     self.lean_build_nudged_at: int = 0
     # Time-based run length (see config: HARD_MAX_TURNS / TURN_EXTENSION).
@@ -703,6 +705,16 @@ class Agent:
           if not accepted and feedback:
             nudges = 0
             self.messages.append({"role": "user", "content": feedback})
+            continue
+          thin_msg = self.thin_final_refusal(text, left)
+          if thin_msg:
+            nudges = 0
+            await self.telemetry.emit(
+                "finish_gate_thin_final",
+                turn=self.turn_count,
+                chars=len((text or "").strip()),
+            )
+            self.messages.append({"role": "user", "content": thin_msg})
             continue
           await self.telemetry.emit(
               "stop",
@@ -1352,6 +1364,28 @@ class Agent:
       self.restored_turn = self.keeper.good_turn
     return self.restored_turn
 
+  def thin_final_refusal(self, text: str, left: float | None) -> str:
+    """Asks once for a fuller engineering summary if a non-trivial finish reply is too brief."""
+    if self._trivial_task or self._thin_final_refused:
+      return ""
+    if len((text or "").strip()) >= THIN_FINAL_MIN_CHARS:
+      return ""
+    if left is not None and left <= self.finish_margin + 60:
+      return ""
+    self._thin_final_refused = True
+    return (
+        "[FINAL SUMMARY TOO BRIEF — Your final message is graded alongside"
+        " your deliverable files; a short status or verification note leaves"
+        " points on the table. Without calling any tools, write a complete,"
+        " self-contained final engineering summary covering: (1) your explicit"
+        " determination or recommendation answering the task's core question,"
+        " (2) every key finding, governing code/standard citation, and"
+        " calculated figure with units, (3) every blocker, risk, or required"
+        " action with responsible parties/conditions where applicable, and (4)"
+        " the exact path of every deliverable file and every connected-app"
+        " record/action taken (with IDs).]"
+    )
+
   async def finish(self, why: str) -> str:
     """Prompts the model for a final summary without tools when budget ends."""
     try:
@@ -1372,8 +1406,9 @@ class Agent:
         "content": (
             f"{why} Stop working now. Do NOT call any tools; reply in plain"
             " text only with your final answer, which the graders read: first"
-            " your determination or answer to the task's question, then the key"
-            " figures with units, the exact path of every file you delivered,"
+            " your determination or answer to the task's question, then every"
+            " key finding, governing citation, and key figure with units, the"
+            " exact path of every file you delivered,"
             " and any app/record actions you took (with their IDs). Say plainly"
             f" what is unfinished.{on_disk}"
         ),

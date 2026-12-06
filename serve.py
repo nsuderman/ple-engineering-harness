@@ -45,6 +45,7 @@ from harness import checkpoint
 from harness.keeper import Keeper
 from harness.stop_rule import ProgressStop
 from harness import review as review_mod
+from harness import reqsweep
 from harness.agents import (
     MCP_CATALOG,
     MCP_DIRECT,
@@ -81,6 +82,7 @@ from harness.config import (
     INLINE_NUDGE_COUNT,
     REQ_REVIEW,
     BOARD_LOCK,
+    REQ_SWEEP,
     STOP_BACKSTOP_TURNS,
     STOP_RULE,
     TOKEN_CEILING,
@@ -232,6 +234,7 @@ class Agent:
     self.last_audit_serious: int = 0
     self.keeper = Keeper()
     self.coverage = review_mod.CheckCoverage()  # T-060
+    self.regcov = reqsweep.RegisterCoverage()  # T-064
     self.restored_turn: int = 0
     self.audit_extensions: int = 0
     self.lean_build_nudged_at: int = 0
@@ -420,6 +423,14 @@ class Agent:
             " sheets, PDF pages) or bash: " + ", ".join(listed)
             + (f", and {more} more in /tmp/_ple_vault/fulltext/NOT_INDEXED.txt" if more > 0 else "")
             + "]")
+      if REQ_SWEEP and not ft_res.get("error"):  # T-064
+        rq_res = await reqsweep.build_requirements(self.session)
+        await self.telemetry.emit("req_sweep", count=rq_res.get("count", 0), docs=rq_res.get("docs", 0))
+        initial_user += reqsweep.intro_line(rq_res)
+        if not rq_res.get("count"):
+          self.regcov.available = False
+      else:
+        self.regcov.available = False
       step1_banner = ""
       if LEAN:
         self.workflow.enabled = False  # lean mode: no step engine, banners or step skills
@@ -882,8 +893,9 @@ class Agent:
             await self.telemetry.emit("done_signal", turn=self.turn_count,
                                       items=len(self.reviewer.board_items))
           extra = await self.binding_board(missing_now)
+          reg = await self.regcov.maybe(self, expected)  # T-064
           self.messages.append({"role": "user", "content": board + "".join(
-              "\n" + m for m in (extra, done_msg) if m)})
+              "\n" + m for m in (extra, reg, done_msg) if m)})
       if self.done_rule.stop_due(self.turn_count):
         fp_now = self._content_fp or self._deliv_fp
         if missing_now or fp_now != self.done_rule.done_fp:

@@ -339,14 +339,12 @@ def ifc_geometry_problems(f):
     except Exception:
         return out
     prods = [p for p in f.by_type("IfcProduct") if getattr(p, "Representation", None)][:GEOM_MAX_PRODUCTS]
-    t0, failed, first, flow_elems, wall_boxes, eq_boxes = time.time(), 0, "", [], [], []
+    t0, failed, first, wall_boxes, eq_boxes = time.time(), 0, "", [], []
     for p in prods:
         if time.time() - t0 > GEOM_BUDGET_SEC:
             break
         try:
             sh = ifcopenshell.geom.create_shape(settings, p)
-            if p.is_a("IfcFlowSegment") and len(flow_elems) < 200:
-                flow_elems.append(p)
             is_wall = p.is_a("IfcWall") and len(wall_boxes) < 100
             is_eq = (p.is_a("IfcUnitaryEquipment") or p.is_a("IfcElectricDistributionBoard")) and len(eq_boxes) < 100
             if is_wall or is_eq:
@@ -368,31 +366,37 @@ def ifc_geometry_problems(f):
         out.insert(0, f"{failed} of {len(prods)} products with a shape representation have geometry an IFC reader"
                       f" cannot build (ifcopenshell.geom), e.g. {first}")
     else:
-        if len(flow_elems) >= 2:
+        if len(prods) >= 2:
             try:
                 tree = ifcopenshell.geom.tree()
                 t_settings = ifcopenshell.geom.settings()
-                it = ifcopenshell.geom.iterator(t_settings, f, 2, include=flow_elems)
+                it = ifcopenshell.geom.iterator(t_settings, f, 2)
+                elems = []
                 if it.initialize():
                     while True:
-                        tree.add_element(it.get())
+                        sh = it.get()
+                        el = f.by_id(sh.id)
+                        if el is not None and not (el.is_a("IfcSpace") or el.is_a("IfcOpeningElement")):
+                            tree.add_element(sh)
+                            elems.append(el)
                         if not it.next():
                             break
-                res = tree.clash_collision_many(flow_elems, flow_elems, allow_touching=False)
-                seen_pairs, pairs = set(), []
-                for r in res:
-                    a = f.by_id(r.a.get_argument(0))
-                    b = f.by_id(r.b.get_argument(0))
-                    if a.id() != b.id():
-                        k = (min(a.id(), b.id()), max(a.id(), b.id()))
-                        if k not in seen_pairs:
-                            seen_pairs.add(k)
-                            pairs.append(f"{(a.Name or a.is_a())[:30]} x {(b.Name or b.is_a())[:30]}")
-                if pairs:
-                    pairs.sort()
-                    out.append(f"{len(pairs)} colliding IfcFlowSegment pairs (3D mesh BVH, e.g. "
-                               + ", ".join(pairs[:3])
-                               + "); trim branch endpoints back from trunk outer faces with >=2 mm positive clearance so meshes do not penetrate")
+                if len(elems) >= 2:
+                    res = tree.clash_collision_many(elems, elems, allow_touching=False)
+                    seen_pairs, pairs = set(), []
+                    for r in res:
+                        a = f.by_id(r.a.get_argument(0))
+                        b = f.by_id(r.b.get_argument(0))
+                        if a.id() != b.id():
+                            k = (min(a.id(), b.id()), max(a.id(), b.id()))
+                            if k not in seen_pairs:
+                                seen_pairs.add(k)
+                                pairs.append(f"{(a.Name or a.is_a())[:30]} x {(b.Name or b.is_a())[:30]}")
+                    if pairs:
+                        pairs.sort()
+                        out.append(f"{len(pairs)} colliding IFC product pairs (3D mesh BVH, e.g. "
+                                   + ", ".join(pairs[:3])
+                                   + "); separate or trim overlapping solids with >=2 mm positive clearance so meshes do not penetrate")
             except Exception:
                 pass
         if eq_boxes and wall_boxes:

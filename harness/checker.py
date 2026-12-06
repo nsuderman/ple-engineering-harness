@@ -144,7 +144,7 @@ async def run_checker(session: Any, project_dir: str, timeout: int = CHECKER_TIM
 # ifcopenshell.validate (attributes and the schema's EXPRESS WHERE rules), JSON with json.load, Office files and archives with zipfile. A format
 # whose validator is not installed is skipped. Prints one JSON object {path: [problems]}.
 _FORMAT_PY = r'''
-import io, json, os, re, sys, tempfile, zipfile
+import ast, importlib.util, io, json, os, re, sys, tempfile, zipfile
 from collections import Counter
 # Placeholder content: graders score what is in a deliverable, and a stub passes schema checks
 # while shipping empty tables or placeholder prose instead of real engineering content.
@@ -264,10 +264,48 @@ def ifc_geometry_problems(f):
         out.insert(0, f"{failed} of {len(prods)} products with a shape representation have geometry an IFC reader"
                       f" cannot build (ifcopenshell.geom), e.g. {first}")
     return out
+def py_problems(src, path):
+    try:
+        tree = ast.parse(src)
+    except SyntaxError as e:
+        return [f"not valid Python: {e}"[:200]]
+    if path is None:
+        return []
+    d = os.path.dirname(os.path.abspath(path))
+    stdlib = getattr(sys, "stdlib_module_names", frozenset())
+    non_local_path = [p for p in sys.path if os.path.abspath(p or ".") != d]
+    for node in ast.walk(tree):
+        mods = []
+        if isinstance(node, ast.Import):
+            mods = [a.name.split(".")[0] for a in node.names if a.name]
+        elif isinstance(node, ast.ImportFrom):
+            if node.level > 0:
+                return [f"uses a relative import; a grader that copies only {os.path.basename(path)} elsewhere will fail with ImportError — inline it so the script is self-contained"]
+            if node.module:
+                mods = [node.module.split(".")[0]]
+        for mod in mods:
+            if not (os.path.isfile(os.path.join(d, mod + ".py")) or os.path.isfile(os.path.join(d, mod, "__init__.py"))):
+                continue
+            if mod in stdlib:
+                continue
+            orig_path = sys.path
+            try:
+                sys.path = non_local_path
+                spec = importlib.util.find_spec(mod)
+            except Exception:
+                spec = None
+            finally:
+                sys.path = orig_path
+            if spec is None:
+                return [f"imports local module '{mod}' from {d}; a grader that copies only {os.path.basename(path)} elsewhere will fail with ModuleNotFoundError — inline it so the script is self-contained"]
+    return []
 def check(name, data_or_path):
     n = name.lower()
     data = data_or_path if isinstance(data_or_path, bytes) else None
     path = None if data is not None else data_or_path
+    if n.endswith(".py"):
+        raw = data if data is not None else open(path, "rb").read()
+        return py_problems(raw.decode("utf-8", "replace"), path)
     if n.endswith(".ifc"):
         if data is not None:
             with tempfile.NamedTemporaryFile(suffix=".ifc", delete=False) as t:

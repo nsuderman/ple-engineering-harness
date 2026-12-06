@@ -397,6 +397,24 @@ def ifc_geometry_problems(f):
                         out.append(f"{len(pairs)} colliding IFC product pairs (3D mesh BVH, e.g. "
                                    + ", ".join(pairs[:3])
                                    + "); separate or trim overlapping solids with >=2 mm positive clearance so meshes do not penetrate")
+                    flow_elems = [e for e in elems if e.is_a("IfcFlowSegment")]
+                    other_elems = [e for e in elems if not e.is_a("IfcFlowSegment")]
+                    if flow_elems and other_elems:
+                        res_t = tree.clash_collision_many(flow_elems, other_elems, allow_touching=True)
+                        seen_t, pairs_t = set(), []
+                        for r in res_t:
+                            a = f.by_id(r.a.get_argument(0))
+                            b = f.by_id(r.b.get_argument(0))
+                            if a.id() != b.id():
+                                k = (min(a.id(), b.id()), max(a.id(), b.id()))
+                                if k not in seen_pairs and k not in seen_t:
+                                    seen_t.add(k)
+                                    pairs_t.append(f"{(a.Name or a.is_a())[:30]} x {(b.Name or b.is_a())[:30]}")
+                        if pairs_t:
+                            pairs_t.sort()
+                            out.append(f"{len(pairs_t)} flow-segment-to-non-segment touching pairs (3D mesh BVH, e.g. "
+                                       + ", ".join(pairs_t[:3])
+                                       + "); offset proxies, equipment, and structure >=2 mm clear of IfcFlowSegment faces to avoid zero-gap BVH clashes")
             except Exception:
                 pass
         if eq_boxes and wall_boxes:

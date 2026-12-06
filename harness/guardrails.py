@@ -89,9 +89,8 @@ _GATE_ALLOW_INLINE_RE = re.compile(r"\bpython\d*\s+(?:-c\b|-\s*<<)", re.I)
 # reading it costs turns and context (seen: a model grepping llm_audit.jsonl for hints).
 HARNESS_LOGS_RE = re.compile(r"\b(?:llm_audit|harness_events)\.jsonl\b")
 
-# A shell command that changes files in place. Running the identical one a third time only makes
-# sense if something keeps undoing it (overnight iteration 3: wind applied and reverted the same
-# unit conversion 42 times over turns 47-132, more than half of its run).
+# A shell command that changes files in place. Running the identical one a third time usually
+# indicates an edit-and-revert toggle loop.
 _MUTATING_BASH_RE = re.compile(r"\bsed\s+-i|\.write\(|\bcat\s*>|\btee\b|\bperl\s+-pi", re.I)
 TOGGLE_WINDOW = 16  # recent file-changing calls remembered (not cleared by file progress)
 TOGGLE_LIMIT = 2  # identical file-changing calls allowed in the window
@@ -416,15 +415,14 @@ class Guardrails:
     1b. Rebuild lock (`rebuild_lock`): engaged after repeated unanswered rebuild requests; released
        only when the deliverables change on disk. Same allow-list as the focus lock, minus
        inline code (re-extracting in python - <<EOF is exactly the loop it stops).
-    1c. Build lock (`build_lock`, T-055): engaged when two progress boards in a row find no progress
+    1c. Build lock (`build_lock`): engaged when two progress boards in a row find no progress
        while deliverables are missing; released when every deliverable exists. Same allow-list as
        the rebuild lock.
     3. run_auditor needs deliverables on disk.
     4. A shell `rm` of code or prose the agent wrote is refused once (send it again to confirm).
     5. A write_file that shrinks a file the agent wrote (SHRINK_MIN_CHARS or more) to under
-       SHRINK_RATIO of its size is refused once (send it again to confirm): a builder overwritten
-       by a stub or an inspection script loses the build (Flash, rebuild-locked, replaced a
-       5,096-character builder with a 558-character directory lister).
+       SHRINK_RATIO of its size is refused once (send it again to confirm) so a full builder
+       cannot be accidentally overwritten by a stub or short inspection script.
     The workflow engine never blocks; there is no scratch-script lock.
     """
     del turn_count, max_turns, scratch_scripts_written

@@ -146,9 +146,8 @@ async def run_checker(session: Any, project_dir: str, timeout: int = CHECKER_TIM
 _FORMAT_PY = r'''
 import io, json, os, re, sys, tempfile, zipfile
 from collections import Counter
-# Placeholder content: graders score what is in a deliverable, and a stub passes every format check
-# (overnight iterations 2 and 3: heat shipped "(placeholder - being completed)" as its design basis
-# and a one-row register; both runs scored 0, against 0.19 with real content).
+# Placeholder content: graders score what is in a deliverable, and a stub passes schema checks
+# while shipping empty tables or placeholder prose instead of real engineering content.
 PLACEHOLDER_RE = re.compile(r"\b(placeholder|lorem ipsum|to be (?:completed|determined|confirmed|added)|being completed"
                             r"|not yet (?:computed|available|written)|TBD|TODO|dummy|stub)\b", re.I)
 SHORT_TEXT = 1500  # a placeholder phrase only counts in a short document
@@ -217,10 +216,9 @@ def ifc_problems(path):
                    + str(s.get("attribute", ""))[:80] == k), {})
         out.append(f"{n}x {k} e.g. {str(ex.get('instance', ''))[:160]}")
     return out + ifc_geometry_problems(f)
-# T-056: a model can pass schema validation and still have shapes no IFC reader can build (overnight
-# it13: every IfcExtrudedAreaSolid profile's IfcIndexedPolyCurve indexed a 6th point of a 5-point list,
-# so no product had geometry). Build each product's shape the way a viewer would, and name the defects
-# that commonly cause a failure.
+# Geometry check: a model can pass schema validation and still have shapes no IFC reader can build
+# (e.g. out-of-range IfcIndexedPolyCurve segment indices or unreferenced solids). Build each
+# product's shape the way a viewer would, and name the defects that commonly cause a failure.
 GEOM_BUDGET_SEC = 40
 GEOM_MAX_PRODUCTS = 400
 def ifc_geometry_problems(f):
@@ -354,9 +352,10 @@ LOCAL_IFC_MAX_BYTES = 10_000_000
 
 
 async def _check_ifc_here(session: Any, found: dict[str, list[str]]) -> dict[str, list[str]]:
-  """T-056: files whose IFC the task container could not check (no ifcopenshell there; overnight it13's
-  container had none, so its unbuildable model never saw a format check) are copied out and checked
-  with the harness's own Python, which has it. A marker that stays (none here either) is dropped."""
+  """Validates IFC files locally with the harness's Python when the task container lacks ifcopenshell.
+
+  If the harness environment also lacks ifcopenshell, the marker is dropped cleanly.
+  """
   out: dict[str, list[str]] = {}
   for path, probs in found.items():
     if not any(NO_IFC_MARK in x for x in probs):

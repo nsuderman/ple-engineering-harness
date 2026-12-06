@@ -1,9 +1,8 @@
-"""Requirement sweep over the project documents, and register coverage (T-064).
+"""Requirement sweep over the project documents, and register coverage.
 
 Many tasks ask for a requirements register (a sheet or CSV of the binding requirements, each with its
-document, clause and value), and graders often treat its completeness as a hard gate. Overnight the
-model wrote registers from whatever it happened to read: roof-deck cited about a fifth of the hard
-requirements, mv-conveyance under half, and both lost the gated part of their score.
+document, clause and value), and graders often treat its completeness as a hard gate. Without a
+systematic sweep, models tend to cite only the documents they happened to read in detail.
 
 At the start of a run, after the full-text store is built, `build_requirements` sweeps every active
 project document for normative sentences that carry a value (shall / must / minimum / maximum /

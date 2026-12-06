@@ -19,7 +19,7 @@ import shlex
 from typing import Any
 
 KEEP_DIR = "/tmp/_ple_keep/good"
-PEAK_DIR = "/tmp/_ple_keep/peak"  # T-061: the largest version of each deliverable seen at any check
+PEAK_DIR = "/tmp/_ple_keep/peak"  # largest version of each deliverable seen at any check
 SHRINK_FRACTION = 0.6  # below 60% of the kept measure is a regression
 MIN_LOSS = 3  # and at least this many units (rows, paragraphs, lines) lost
 
@@ -148,8 +148,8 @@ def compare_paths(good: dict[str, Any], now: dict[str, Any]) -> list[tuple[str, 
   """(path, loss) for each loss against the kept deliverables.
 
   A file the task did not name, listed from a deliverable folder, that the model moved out of it
-  (its own source or check script) is not a loss: overnight it15 moved memo_src.md and
-  check_deliverables.py out of output/, and every later package counted as a regression."""
+  (its own source or check script) is not a loss: moving helper scaffolding out of a folder
+  deliverable during cleanup must not trigger false regression warnings."""
   out: list[tuple[str, str]] = []
   for path, g in (good or {}).items():
     if not g.get("exists"):
@@ -227,10 +227,10 @@ class Keeper:
     self.good: dict[str, Any] = {}
     self.good_turn: int = 0
     self.warned_for: str = ""
-    # T-061: the kept copy only covers deliverables that passed the checks. Overnight it19's IFC
-    # model never passed (schema errors), a rewrite to fix them dropped 5 of 7 buildings, and that
-    # shrunk model was the first thing kept, so nothing warned. The peak is the largest version of
-    # each deliverable seen at any check, passed or not; a big drop below it warns (no restore).
+    # The kept copy only covers deliverables that passed the checks. If an earlier version never
+    # passed (e.g. schema errors) and a later rewrite drops content while fixing them, the shrunk
+    # file would be the first kept version. The peak tracks the largest version seen at any check
+    # (passed or not) so big content drops warn without restoring broken files.
     self.peak: dict[str, Any] = {}
     self.peak_turn: dict[str, int] = {}
     self.warned_peak: str = ""
@@ -249,8 +249,7 @@ class Keeper:
     lost = [x for _, x in pairs]
     turns = sorted({self.peak_turn.get(p, 0) for p, _ in pairs})
     await agent.telemetry.emit("peak_regression", turn=agent.turn_count, lost=lost[:8], peak_turns=turns)
-    # once per set of files below their peak, not per exact numbers: it25 tried several small test
-    # files at the deliverable path (47, 50, 48 lines) and each one repeated the warning
+    # Warn once per set of files below their peak, not on minor size fluctuations across test edits
     key = "|".join(sorted({p for p, _ in pairs}))
     if key == self.warned_peak:
       return ""
@@ -307,8 +306,8 @@ class Keeper:
       if lost:
         await agent.session.log(f"keeper: kept the current deliverables despite {'; '.join(lost[:3])}")
       return []
-    # The checker passes and only some files lost content: put back just those, so the newer work in
-    # the others stays (it15 had its final memo replaced by the turn-24 one along with two moved files).
+    # The checker passes and only some files lost content: put back just those, so newer work in
+    # the other files is preserved.
     only = sorted({p for p, x in pairs if is_hard(x)}) if checker_passed else None
     restored = await restore(agent.session, self.good, only)
     if restored:

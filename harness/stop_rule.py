@@ -1,10 +1,9 @@
 """When a run stops, the same way for every model (STOP_RULE=progress).
 
-A fixed turn budget means different things on different models: 60 turns is half an hour of
-Qwen on Spark and four minutes of Gemini Flash. In Iteration 15 Flash built a placeholder package
-at turn 14, then spent turns 15 to 85 on the real calculation in throwaway commands and was
-stopped at its turn budget with the placeholder still on disk (score 0). Turn count measured
-neither cost nor progress.
+A fixed turn budget means different things on different models (slow local weights vs. fast
+hosted inference) and measures neither cost nor deliverable progress. Without a progress-based
+stop rule, a fast model can build a skeleton package early, compute real numbers in throwaway
+commands, and hit a turn cap with the skeleton still on disk.
 
 So under this rule:
   * the model decides when it is done (finishing still needs the checks to pass);
@@ -14,21 +13,17 @@ So under this rule:
   * progress is measured on the deliverables themselves: once they exist, a run that keeps
     working without rebuilding them is asked to rebuild them from its current results or finish,
     every REBUILD_NUDGE_TURNS turns without a rebuild. It is not stopped for that: a model that
-    builds a skeleton first and reads for a long time before the real build is still working
-    (Flash did exactly that and an earlier stale-stop cut it off at turn 56). STALE_STOP_NUDGES > 0
-    stops a run after that many ignored requests; the default 0 never does;
+    builds a skeleton first and reads for a long time before the real build is still working.
+    STALE_STOP_NUDGES > 0 stops a run after that many ignored requests; the default 0 never does;
   * after REBUILD_LOCK_NUDGES unanswered requests, the rebuild lock pauses reading sources until
     the deliverables change on disk (rebuild_locked; enforced by the guardrails). A side file does
-    not lift it: a model under the focus lock wrote one ("which also lifts the lock") and went back
-    to re-reading documents for 80 more turns with a turn-17 package on disk. A rebuild that adds
-    placeholder or malformed content puts the lock back (relock): Flash, locked, turned its builder
-    into a script that appended marker.txt ("updated") to submission.zip just to change it;
+    not lift it, and a rebuild that adds placeholder or malformed content puts the lock back
+    (relock) so dummy edits cannot bypass the gate;
   * a finish while the deliverables are that stale is refused once, with the same request;
   * calculations done in one-off inline commands (python -c, python - <<EOF) after the package
-    exists are counted; every INLINE_NUDGE_COUNT of them without a rebuild bring a request to move
-    the ones that feed the deliverables into the build scripts and re-run the builder. Flash did
-    22 such calculations without ever rebuilding its skeleton package: the results lived only in
-    the conversation, were exposed to compaction, and never reached the deliverables;
+    exists are counted; every INLINE_NUDGE_COUNT of them without a rebuild brings a request to move
+    the ones that feed the deliverables into the build scripts and re-run the builder so results
+    are not lost to context trimming;
   * the task's time limit and a far-off turn backstop remain, for safety only.
 """
 

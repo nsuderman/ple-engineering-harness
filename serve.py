@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Slim TaskBridge entrypoint and Lead Architect orchestration loop (v11.5)."""
+"""TaskBridge server entrypoint and engineering agent orchestration loop."""
 
 from __future__ import annotations
 

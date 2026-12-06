@@ -1,21 +1,19 @@
 """Requirements review (lean mode): a second reader compares the task with what is on disk.
 
-The model's own checks only test what it thought of. In the overnight runs it shipped a design
-basis reading "(placeholder - being completed)", a one-row register, and an IFC whose services were
-not one connected network, each time with its own checks passing. So at a few points the harness
-makes one tool-free call: the task statement plus a digest of the deliverables as they are on disk
-(files, archive members, row counts, headers, headings, sheet rows, drawing layers and entities,
-model classes, the start of each text), with the question "what does the task ask for that these
-files do not have yet?" The answer goes to the model as its own message.
+A model's own checks only test what it thought to check, which can pass stubs, partial tables,
+or incomplete deliverables. So at a few points the harness makes one tool-free call: the task
+statement plus a digest of the deliverables as they are on disk (files, archive members, row counts,
+headers, headings, sheet rows, drawing layers and entities, model classes, the start of each text),
+with the question "what does the task ask for that these files do not have yet?" The answer goes to
+the model as its own message.
 
 When: the first time every deliverable exists; after a rebuild, at most every REVIEW_EVERY turns;
 and at the first finish on each build (a finish with gaps is refused once). At most REVIEW_MAX
 reviews per run. The reviewer sees only the task statement and the deliverables.
 
-Progress board (T-052): every BOARD_EVERY turns, before the first build too, the same reader scores
-the deliverables against every requirement (MET / PARTIAL / MISSING) and names the cheapest missing
-items. Generic nudges ("build now") were read and agreed with, yet a run spent 50 turns perfecting
-one calculation while whole required files were absent: the board says what is required and left.
+Progress board: every BOARD_EVERY turns, before the first build too, the same reader scores the
+deliverables against every requirement (MET / PARTIAL / MISSING) and names the cheapest missing
+items so long reading or refinement phases do not overlook absent files or requirements.
 """
 
 from __future__ import annotations
@@ -46,7 +44,7 @@ def text_part(t):
     return f"{len(t)} chars" + (f"; headings: {' | '.join(heads)}" if heads else "") + "\n" + clip(t, 1500)
 XLSX_PER = 7000
 def _sheet_files(z, names):
-    # T-059: (title, member) in workbook order, through the workbook rels (text sort put sheet10 before sheet2)
+    # Map (title, member) in workbook order via workbook.xml.rels (text sort puts sheet10 before sheet2)
     sheets = sorted((m for m in names if m.startswith("xl/worksheets/sheet") and m.endswith(".xml")),
                     key=lambda m: (len(m), m))
     if "xl/workbook.xml" not in names:
@@ -187,8 +185,8 @@ Reply with at most 10 lines, most important first, each starting with "- ". If n
 reply exactly: NO GAPS"""
 
 
-# T-058: records the agent creates or changes through connected-app tools (MCP) are deliverables too,
-# but they are not files, so the readers could not see them and called them missing.
+# Records the agent creates or changes through connected-app tools (MCP) are deliverables too,
+# but they are not files on disk, so file-only digests would otherwise mark them missing.
 _READ_ONLY_TOOL_RE = re.compile(
     r"^(get|list|search|find|read|query|describe|fetch|view|show|lookup|count|export|download|"
     r"retrieve|browse|inspect|whoami|ping|help)", re.I)
@@ -320,9 +318,8 @@ def board_message(items: list[tuple[str, str]], nxt: str, turn: int) -> str:
           " and run it.]")
 
 
-# T-062: each board call wrote its own requirement list, so counts moved with the grouping rather than
-# the files (it18 13/25 -> 5/15, it22 9/18 -> 4/12, it25 10/22 -> 5/16 with nothing lost). From the
-# second board on, the reader scores the previous board's lines and only adds uncovered requirements.
+# Keep requirement lines stable across boards so counts reflect file progress rather than re-grouping.
+# From the second board on, the reader scores the previous board's lines and only adds uncovered ones.
 def requirement_name(r: str) -> str:
   """A board line without its status detail ("<requirement> — <what is there>")."""
   return re.split(r"\s+[\u2014\u2013]\s+|\s+--\s+", r, maxsplit=1)[0].strip()
@@ -348,7 +345,7 @@ class RequirementsReview:
     self.board_count = 0
     self.board_items: list[tuple[str, str]] = []
     self.prev_items: list[tuple[str, str]] = []
-    self.req_list: list[str] = []  # T-062: the requirement lines boards keep scoring
+    self.req_list: list[str] = []  # stable requirement lines scored across consecutive boards
 
   def due(self, turn: int, fingerprint: str) -> bool:
     """After a build: the first one, or a changed one at least REVIEW_EVERY turns after the last review."""
@@ -434,7 +431,7 @@ def board_done(items: list[tuple[str, str]], partial_frac: float = DONE_PARTIAL_
 
 
 class DoneRule:
-  """T-053 finish when done: tells the model once, then ends the run after the grace turns."""
+  """Finish when done: notifies the model once all requirements are met, then stops after grace turns."""
 
   def __init__(self, grace: int = FINISH_GRACE_TURNS) -> None:
     self.grace = grace
@@ -495,7 +492,7 @@ def still_missing(prev: list[tuple[str, str]], now: list[tuple[str, str]],
 
 
 def build_lock_due(prev: list[tuple[str, str]], now: list[tuple[str, str]], deliverables_missing: bool) -> bool:
-  """T-055: two boards in a row with deliverables missing and no progress engage the build lock."""
+  """Two boards in a row with deliverables missing and no progress engage the build lock."""
   if not (BOARD_LOCK and deliverables_missing and prev and now):
     return False
   nothing_met = not any(st == "MET" for st, _ in prev) and not any(st == "MET" for st, _ in now)
@@ -518,11 +515,9 @@ BUILD_LOCK_MESSAGE = (
     " scripts stay open.]")
 
 
-# ---- T-060: check coverage review ----
-# Overnight it18 (MEP routing): the model's check_deliverables.py tested box overlaps against racks,
-# columns, cooling units and PDUs and printed "no hard clashes", while the task's clearance-height and
-# headroom rules were never tested; the run spent 40 turns on polish with a gate failing underneath.
-# No reader could see this: the digest shows a script only as "script, N bytes".
+# ---- Check coverage review ----
+# Compares the model's own check script against the task statement so untested hard rules
+# (clearances, separations, counts, pass/fail gates) are surfaced rather than hidden behind a pass.
 COVERAGE_SYSTEM = """You compare a task statement with a check script written to verify the deliverables.
 List each hard requirement the task states that the script does not test, or tests against a weaker
 limit than the task states: numeric limits, clearances, heights, separations, setbacks, spacings,

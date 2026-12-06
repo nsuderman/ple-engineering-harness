@@ -176,13 +176,16 @@ def stub_problems(name, raw):
         if len(lines) <= 1:
             return ["a header and no data rows: it looks like a placeholder"]
     else:
+        m = PLACEHOLDER_RE.search(text)
+        if m and len(text) < SHORT_TEXT:
+            return [f"short ({len(text)} characters) and contains {m.group(0)!r}: it looks like a placeholder;"
+                    " it is graded on its content"]
         body = "".join(ln for ln in lines if not ln.lstrip().startswith("#")).strip()
-        if len(body) < 40:
+        if n.endswith(".txt"):
+            if not body:
+                return ["empty text file: it looks like a placeholder"]
+        elif len(body) < 40:
             return [f"almost no text ({len(body)} characters besides headings): it looks like a placeholder"]
-    m = PLACEHOLDER_RE.search(text)
-    if m and len(text) < SHORT_TEXT:
-        return [f"short ({len(text)} characters) and contains {m.group(0)!r}: it looks like a placeholder;"
-                " it is graded on its content"]
     return []
 NO_IFC = "__NO_IFCOPENSHELL__"  # this Python cannot check IFC: the harness checks the file on its side
 def ifc_problems(path):

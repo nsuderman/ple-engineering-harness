@@ -287,6 +287,7 @@ List every requirement the task states for the deliverables, one per line, each 
 A requirement is a required file or archive member, sheet, column, section, table, drawing layer,
 element type, or required content (a value set, comparison, recommendation, justification,
 requirement row with its source). Use the task's words; at most 25 lines; group many similar items.
+Do not list the final chat reply or stopping instructions as MISSING items (only files, records and connected-app actions).
 Then one line starting "NEXT:" naming the 2-4 missing or partial items that would complete the most
 requirements for the least work (whole missing files and members before refining values). Do not
 suggest values or answers."""

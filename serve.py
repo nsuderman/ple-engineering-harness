@@ -238,6 +238,7 @@ class Agent:
     self.restored_turn: int = 0
     self._exit_restored: bool = False
     self.clean_workspace: bool = False
+    self._trivial_task: bool = False
     self.audit_extensions: int = 0
     self.lean_build_nudged_at: int = 0
     # Time-based run length (see config: HARD_MAX_TURNS / TURN_EXTENSION).
@@ -416,6 +417,11 @@ class Agent:
           self.task_mode == "document"
           or bool(self.mcp)
           or any(p.endswith("/") for p in self.expected_deliverables())
+      )
+      self._trivial_task = (
+          len((self.session.instruction or "").strip()) < 400
+          and not self.mcp
+          and not ft_res.get("docs")
       )
       await self.session.log(f"task mode: {self.task_mode}" + (" (clean workspace)" if self.clean_workspace else ""))
       initial_user = self.session.instruction
@@ -682,7 +688,7 @@ class Agent:
                 self.still_missing, self.turn_count).replace(
                     "[STILL MISSING", "[FINISH REFUSED — STILL MISSING", 1)})
             continue
-          if REQ_REVIEW and not await self.missing_deliverables():
+          if REQ_REVIEW and not self._trivial_task and not await self.missing_deliverables():
             exp_now = self.expected_deliverables()
             fp_now = await auditor.deliverables_fingerprint(self.session, exp_now)
             review_msg = await self.reviewer.finish_gate(self, exp_now, fp_now)
@@ -891,13 +897,13 @@ class Agent:
               turns_since_write=self.turns_since_write, tokens=self.stopper.tokens(self.llm),
               built_turn=self.stopper.built_turn)
           return await self.finish(msg)
-      if (REQ_REVIEW and expected and not missing_now
+      if (REQ_REVIEW and not self._trivial_task and expected and not missing_now
           and self.reviewer.due(self.turn_count, self._deliv_fp)):
         gaps = await self.reviewer.run(self, expected, "build", self._deliv_fp)
         if gaps:  # its own message, like the stop rule's requests
           self.messages.append({"role": "user",
                                 "content": review_mod.message(gaps, self.turn_count, closing=False)})
-      elif expected and self.reviewer.board_due(self.turn_count):
+      elif expected and not self._trivial_task and self.reviewer.board_due(self.turn_count):
         board = await self.reviewer.board(self, expected)
         if board:
           done_msg = self.done_rule.after_board(

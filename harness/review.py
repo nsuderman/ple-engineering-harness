@@ -319,6 +319,22 @@ def board_message(items: list[tuple[str, str]], nxt: str, turn: int) -> str:
           " and run it.]")
 
 
+# T-062: each board call wrote its own requirement list, so counts moved with the grouping rather than
+# the files (it18 13/25 -> 5/15, it22 9/18 -> 4/12, it25 10/22 -> 5/16 with nothing lost). From the
+# second board on, the reader scores the previous board's lines and only adds uncovered requirements.
+def requirement_name(r: str) -> str:
+  """A board line without its status detail ("<requirement> — <what is there>")."""
+  return re.split(r"\s+[\u2014\u2013]\s+|\s+--\s+", r, maxsplit=1)[0].strip()
+
+
+def reference_list(reqs: list[str]) -> str:
+  if not reqs:
+    return ""
+  return ("\n\nRequirements scored on the previous board. Score these same lines, in this order and"
+          " wording, each with its status now; add a line only for a stated requirement none of them"
+          " covers:\n" + "\n".join(f"- {r}" for r in reqs))
+
+
 class RequirementsReview:
   """Per-run state: when the last review ran and which builds were reviewed at a finish."""
 
@@ -331,6 +347,7 @@ class RequirementsReview:
     self.board_count = 0
     self.board_items: list[tuple[str, str]] = []
     self.prev_items: list[tuple[str, str]] = []
+    self.req_list: list[str] = []  # T-062: the requirement lines boards keep scoring
 
   def due(self, turn: int, fingerprint: str) -> bool:
     """After a build: the first one, or a changed one at least REVIEW_EVERY turns after the last review."""
@@ -380,7 +397,7 @@ class RequirementsReview:
       txt = await agent.llm.call_worker(
           agent.session, BOARD_SYSTEM,
           "Task statement:\n" + (agent.session.instruction or "")[:24_000]
-          + "\n\nDigest of the deliverables on disk:\n" + d,
+          + "\n\nDigest of the deliverables on disk:\n" + d + reference_list(self.req_list),
           max_tokens=6000, finish_margin=agent.finish_margin,
           audit_caller="review:board", audit_turn=agent.turn_count)
     except Exception as exc:  # pylint: disable=broad-except
@@ -390,6 +407,7 @@ class RequirementsReview:
     if not items:
       return ""
     self.board_items = items
+    self.req_list = [requirement_name(r) for _, r in items][:25]
     met = sum(1 for st, _ in items if st == "MET")
     await agent.telemetry.emit("progress_board", turn=agent.turn_count, met=met, total=len(items),
                                partial=sum(1 for st, _ in items if st == "PARTIAL"), next=nxt[:300],

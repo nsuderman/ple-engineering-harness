@@ -183,6 +183,23 @@ def visible(text: str) -> str:
   return cleaned.strip()
 
 
+def _repeated_with_same_continuation(
+    haystack: str, needle: str, min_hits: int, min_same_cont: int
+) -> bool:
+  """True when `needle` recurs with repeated suffix text, avoiding shared-prefix false positives."""
+  if not needle:
+    return False
+  starts: list[int] = []
+  pos, step = 0, len(needle)
+  while (idx := haystack.find(needle, pos)) >= 0:
+    starts.append(idx)
+    pos = idx + step
+  if len(starts) < min_hits:
+    return False
+  conts = [haystack[i + step : i + step + 24] for i in starts[:-1]]
+  return bool(conts) and collections.Counter(conts).most_common(1)[0][1] >= min_same_cont
+
+
 def is_repeating(text: str) -> bool:
   """Detects degenerate verbatim or near-verbatim prose/reasoning loops."""
   if not text or len(text) < 400:
@@ -193,7 +210,7 @@ def is_repeating(text: str) -> bool:
     if (
         len(probe) >= 35
         and re.search(r"[A-Za-z0-9]", probe)
-        and tail.count(probe) >= 4
+        and _repeated_with_same_continuation(tail, probe, 4, 2)
     ):
       return True
   raw_lines = [
@@ -213,7 +230,7 @@ def is_repeating(text: str) -> bool:
   if len(chunks) < 10:
     chunks = [
         s.strip()
-        for s in re.split(r"[.!?\n]+", tail)
+        for s in re.split(r"(?:[.!?]+(?:\s|$)|\n+)", tail)
         if len(s.strip()) >= 12 and re.search(r"[A-Za-z0-9]", s)
     ]
   if len(chunks) >= 10:
@@ -227,7 +244,7 @@ def is_repeating(text: str) -> bool:
     if (
         len(probe16) >= 16
         and re.search(r"[A-Za-z0-9]", probe16)
-        and tail600.count(probe16) >= 6
+        and _repeated_with_same_continuation(tail600, probe16, 6, 3)
     ):
       return True
   if re.search(

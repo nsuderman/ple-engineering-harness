@@ -314,12 +314,11 @@ REVIEW_MAX = int(os.environ.get("REVIEW_MAX", "6") or 6)
 # T-052 progress board: every BOARD_EVERY turns (before the first build too) the reviewer scores the
 # deliverables on disk against each requirement and names the cheapest missing ones. 0 = off.
 BOARD_EVERY = int(os.environ.get("BOARD_EVERY", "10" if LEAN else "0") or 0)
-# T-053 finish when done: once a board finds no requirement MISSING and at most DONE_PARTIAL_FRAC of
-# them PARTIAL, with the deliverables passing their checks, the model is told it is done and gets
-# FINISH_GRACE_TURNS for one last pass; then the run ends with the deliverables on disk (a rebuild
-# in the grace turns is re-scored first). Qwen runs reached that state and kept going to the
-# 150-turn cap, about a minute a turn. 0 = off.
-FINISH_GRACE_TURNS = int(os.environ.get("FINISH_GRACE_TURNS", "6" if LEAN else "0") or 0)
+# Finish-when-done grace turns: once a progress board finds no requirement MISSING and at most
+# DONE_PARTIAL_FRAC PARTIAL with checks passing, setting > 0 ends the run after N grace turns.
+# Shallow file digests cannot distinguish a rough v1 draft from a finalized optimization, so this
+# hard stop defaults to 0 (off) and models self-finish when done; local models can opt in via env.
+FINISH_GRACE_TURNS = int(os.environ.get("FINISH_GRACE_TURNS", "0") or 0)
 DONE_PARTIAL_FRAC = float(os.environ.get("DONE_PARTIAL_FRAC", "0.1") or 0)
 # T-055 binding board: while deliverables are missing, two boards in a row with the same MISSING
 # requirements (or nothing met) engage the build lock (reading sources paused until every deliverable

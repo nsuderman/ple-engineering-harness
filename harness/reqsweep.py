@@ -37,9 +37,8 @@ HEADING_RES = [
 ]
 PAGE_RE = re.compile(r"^\[Page (\d+)/(\d+)\]")
 NORM = re.compile(r"\b(shall|must|required|requires|minimum|maximum|min\.|max\.|not (?:less|more|greater|lower|higher|fewer) than|not (?:to )?exceed|exceeding|at least|no (?:less|more|greater) than|limited to|or (?:less|more|greater)|prohibited|permitted)\b|[≤≥]|<=|>=", re.I)
-VAL = re.compile(r"(?<![\w.])\d[\d,]*(?:\.\d+)?\s*(?:%|percent|mm|cm|m|km|ft|feet|foot|in|inch(?:es)?|psi|psf|ksi|pcf|psig|psia|kpa|mpa|pa|bar|kn|kip|kips|lb|lbs|plf|klf|kw|mw|kva|mva|kv|v|a|amps?|hz|ka|kaic|awg|kcmil|mph|m/s|°\s?[cf]?|deg(?:rees)?|dba?|rpm|cycles?|hours?|hrs?|minutes?|min|seconds?|days?|years?|yrs?|gpm|cfm|l/s|gal|gallons?|tons?|kg|ohms?|ppm|ppb|mg/l|ntu|usd|hp|bhp|btu|mbh|sf|sqft|lf)(?![a-z])", re.I)
+VAL = re.compile(r"(?<![\w.])\d[\d,]*(?:\.\d+)?\s*(?:%|percent|mm|cm|m|km|ft|feet|foot|in|inch(?:es)?|psi|psf|ksi|pcf|kpa|mpa|kn|kip|kips|lb|lbs|plf|klf|kw|mw|kva|mva|kv|v|a|amps?|hz|mph|m/s|°\s?[cf]?|deg(?:rees)?|dba?|hours?|hrs?|minutes?|min|seconds?|days?|years?|yrs?|gpm|cfm|l/s|tons?|kg|ohms?)(?![a-z])", re.I)
 EQ = re.compile(r"(?<![\w])[A-Za-zΩΦφρλΔ][\w,]{0,5}\s*(?:=|≤|≥|<=|>=)\s*(-?\d[\d,]*(?:\.\d+)?)")  # "R = 3", "Ie = 1.25"
-THRESH = re.compile(r"\$\s*\d[\d,]*(?:\.\d+)?[kKmM]?|\b(?:at least|minimum(?: of)?|maximum(?: of)?|not (?:less|more|greater|fewer) than|not (?:to )?exceed|exceeding|no (?:less|more|greater) than|between)\s+(\d[\d,]*(?:\.\d+)?)", re.I)
 def heading_of(s):
     if not s or len(s) > 220:
         return None
@@ -75,7 +74,7 @@ for d in index:
         # a short line whose sentence runs on is joined with the next line; a finished one is not
         cont = len(s) < 70 and i + 1 < len(lines) and not s.endswith((".", ";", ":", "?", "!")) and lines[i + 1].strip()
         w = (s + " " + lines[i + 1].strip()) if cont else s
-        if not (NORM.search(w) and (VAL.search(w) or EQ.search(w) or THRESH.search(w))):
+        if not (NORM.search(w) and (VAL.search(w) or EQ.search(w))):
             continue
         if w is not s:
             joined = i + 1  # the next line is part of this clause: do not list it again
@@ -85,22 +84,9 @@ for d in index:
         seen.add(key); n += 1
         if n > 60:
             continue
-        vals = [v.strip() for v in VAL.findall(w)] + [m.group(1) for m in EQ.finditer(w)]
-        seen_cores = set()
-        for xv in vals:
-            xm = re.match(r"-?\d[\d,]*(?:\.\d+)?", xv)
-            if xm:
-                seen_cores.add(xm.group(0).replace(",", ""))
-        for tm in THRESH.finditer(w):
-            tv = (tm.group(1) or tm.group(0)).strip()
-            tcm = re.search(r"\d[\d,]*(?:\.\d+)?", tv)
-            tc = tcm.group(0).replace(",", "") if tcm else tv
-            if tc and tc not in seen_cores:
-                vals.append(tv)
-                seen_cores.add(tc)
         cands.append({"doc": d["id"], "rel": d["rel"], "clause": head or "", "page": page, "line": i + 1,
                       "text": " ".join(w.split())[:260],
-                      "values": vals[:6]})
+                      "values": ([v.strip() for v in VAL.findall(w)] + [m.group(1) for m in EQ.finditer(w)])[:6]})
     if n:
         per_doc[d["id"]] = n
 order = {d: k for k, d in enumerate(sorted(per_doc, key=lambda d: (per_doc[d], d)))}
@@ -196,86 +182,42 @@ for p in paths:
                 pass
         else:
             tables += tables_of(f, data)
-META_SHEETS = {"readme", "instructions", "notes", "cover", "legend", "contents"}
-named_regs, meta_regs, header_regs = [], [], []
+regs = []
 for label, rows in tables:
     head = " | ".join(rows[0]) if rows else ""
     named = "register" in label.lower()
-    if named and len(rows) >= 1:
-        sheet_name = label.rsplit(" sheet ", 1)[1].strip().lower() if " sheet " in label else ""
-        if sheet_name in META_SHEETS:
-            meta_regs.append((label, rows))
-        else:
-            named_regs.append((label, rows))
-    elif REF_COL.search(head) and REQ_COL.search(head) and len(rows) >= 2:
-        header_regs.append((label, rows))
-regs = (named_regs or meta_regs) if (named_regs or meta_regs) else header_regs
+    if (named or (REF_COL.search(head) and REQ_COL.search(head))) and len(rows) >= 1:
+        regs.append((label, rows))
 if not regs or not cands:
     print("REGCOV:" + json.dumps({"registers": len(regs), "cands": len(cands)})); raise SystemExit(0)
 rows = [" | ".join(r).lower() for _, rr in regs for r in rr[1:]]
-rows_norm = [(r, re.sub(r"[_-]+", " ", r)) for r in rows]
 def num_tokens(c):
     out = []
     for v in c.get("values") or []:
-        m = re.search(r"\d[\d,]*(?:\.\d+)?", v)
+        m = re.match(r"\d[\d,]*(?:\.\d+)?", v)
         if m:
             t = m.group(0).replace(",", "")
             if len(t.replace(".", "")) >= 2:
                 out.append(t)
-            if "." in t:
-                try:
-                    f = float(t)
-                    t2 = str(int(f)) if f.is_integer() else str(f)
-                    if t2 not in out and (len(t2.replace(".", "")) >= 2 or len(t.replace(".", "")) >= 2):
-                        out.append(t2)
-                except Exception:
-                    pass
     return out
 def clause_token(c):
     m = re.search(r"\d+(?:[.\-]\d+)+|\d+", c.get("clause") or "")
     return m.group(0) if m else ""
-STOP_TOKS = {"the", "and", "for", "with", "from", "pdf", "doc", "docx", "xlsx", "csv", "txt"}
 def doc_tokens(c):
-    doc = (c.get("doc") or "").lower()
-    rel = (c.get("rel") or "").lower()
-    toks = []
-    for src in (doc, rel):
-        for h in re.findall(r"[a-z]{1,8}-[a-z0-9]{1,8}(?:-[a-z0-9]+)*", src):
-            toks.append(h)
-            sp = re.sub(r"[-_]+", " ", h)
-            if sp != h:
-                toks.append(sp)
-        for csi in re.findall(r"(?<!\d)(?=(\d{2}[\s_-]\d{2}[\s_-]\d{2}(?!\d)))", src):
-            toks.extend([csi, re.sub(r"[\s_-]+", " ", csi), re.sub(r"[\s_-]+", "-", csi), re.sub(r"[\s_-]+", "_", csi)])
-        for code in re.findall(r"[a-z]{2,6}[\s_-]\d+(?:[.-]\d+)+", src):
-            toks.extend([code, re.sub(r"[\s_-]+", " ", code), re.sub(r"[\s_]+", "-", code)])
-            mn = re.search(r"\d+(?:[.-]\d+)+", code)
-            if mn:
-                toks.append(mn.group(0))
-    for t in re.split(r"[\W_]+", doc):
-        if len(t) >= 3 and not t.isdigit() and t not in STOP_TOKS:
-            toks.append(t)
-    for t in re.split(r"[\W_]+", doc):
-        if re.fullmatch(r"[a-z]*\d+[a-z0-9]*", t) and len(t) >= 3:
-            toks.append(t)
+    toks = [t for t in re.split(r"[\W_]+", (c.get("doc") or "").lower()) if len(t) >= 3 and not t.isdigit()]
+    toks += [t for t in re.split(r"[\W_]+", (c.get("doc") or "").lower()) if re.fullmatch(r"[a-z]*\d+[a-z0-9]*", t) and len(t) >= 3]
     return list(dict.fromkeys(toks))
 def has(row, tok):
     return bool(tok) and re.search(r"(?<![\w.])" + re.escape(tok) + r"(?![\w])", row) is not None
-def hit_tok(r, r_sp, tok):
-    if len(tok) <= 4:
-        return has(r, tok) or has(r_sp, tok)
-    return (tok in r) or (tok in r_sp)
 covered, uncovered = 0, []
 for c in cands:
     ct, dts, nts = clause_token(c), doc_tokens(c), num_tokens(c)
     ok = False
-    for r, r_sp in rows_norm:
-        d_hit = any(hit_tok(r, r_sp, t) for t in dts)
-        if d_hit and ct and has(r, ct):
+    for r in rows:
+        d_hit = any(t in r for t in dts)
+        if ct and has(r, ct) and (d_hit or any(has(r, n) for n in nts)):
             ok = True; break
-        if d_hit and any(has(r, n) for n in nts):
-            ok = True; break
-        if (not d_hit) and ct and has(r, ct) and any(has(r, n) for n in nts if len(n.replace(".", "")) >= 2):
+        if d_hit and any(has(r, n) for n in nts if len(n.replace(".", "")) >= 3):
             ok = True; break
     if ok:
         covered += 1
@@ -337,41 +279,22 @@ def intro_line(res: dict[str, Any]) -> str:
           " table, cite every one that binds this design (document, clause, value).]")
 
 
-def _coverage_body(res: dict[str, Any]) -> tuple[str, str, str, str]:
-  never = res.get("never_cited") or []
-  never_txt = (f" Documents with requirement clauses your register never cites: {', '.join(never[:8])}."
-               if never else "")
-  docs = "; ".join(f"{d} {n}" for d, n in (res.get("uncovered_by_doc") or [])[:8])
-  ex = "\n".join(f"- {s['doc']} | {s.get('clause') or '(no heading)'} | p{s.get('page') or '-'} | {s['text']}"
-                 for s in (res.get("sample") or []))
-  labels = ", ".join(res.get("register_labels") or [])
-  return labels, never_txt, docs, ex
-
-
 def coverage_message(res: dict[str, Any], turn: int) -> str:
   cands, cov = res.get("cands") or 0, res.get("covered") or 0
   if not cands or cov >= cands:
     return ""
-  labels, never_txt, docs, ex = _coverage_body(res)
-  return (f"[REGISTER COVERAGE — turn {turn}: your register ({labels})"
+  docs = "; ".join(f"{d} {n}" for d, n in (res.get("uncovered_by_doc") or [])[:8])
+  ex = "\n".join(f"- {s['doc']} | {s.get('clause') or '(no heading)'} | p{s.get('page') or '-'} | {s['text']}"
+                 for s in (res.get("sample") or []))
+  never = res.get("never_cited") or []
+  never_txt = (f" Documents with requirement clauses your register never cites: {', '.join(never[:8])}."
+               if never else "")
+  return (f"[REGISTER COVERAGE — turn {turn}: your register ({', '.join(res.get('register_labels') or [])})"
           f" cites about {cov} of the {cands} requirement clauses the harness found in the project"
           f" documents.{never_txt} Not cited yet, by document: {docs}. For example:\n{ex}\nThe full list is in"
           f" {REQ_MD}. Add a row (document, clause, value) for each one that binds this design, from the"
           " build script; leave out the ones that do not apply. A register missing binding requirements"
           " can fail the whole deliverable.]")
-
-
-def finish_message(res: dict[str, Any], turn: int) -> str:
-  """Builds the one-time pre-finish refusal when binding requirements appear uncited."""
-  cands, cov = res.get("cands") or 0, res.get("covered") or 0
-  if not cands or cov >= cands:
-    return ""
-  labels, never_txt, docs, ex = _coverage_body(res)
-  return (f"[FINISH REFUSED — REGISTER COVERAGE — turn {turn}: your register ({labels})"
-          f" covers only {cov} of {cands} normative clauses found across active project documents.{never_txt}"
-          f" Uncited clauses by document: {docs}. Examples:\n{ex}\nReview {REQ_MD}, add any binding"
-          " requirements (skipping superseded or non-applicable ones) from your build script, re-run the"
-          " build and checker, and then finish.]")
 
 
 class RegisterCoverage:
@@ -382,28 +305,23 @@ class RegisterCoverage:
     self.last_turn = -REGCOV_EVERY
     self.last_key = ""
     self.available = True
-    self.finish_checked = False
 
-  async def _probe(self, agent: Any, expected: list[str]) -> dict[str, Any]:
-    if not self.available or not expected:
-      return {}
+  async def maybe(self, agent: Any, expected: list[str]) -> str:
+    if not self.available or not expected or self.count >= REGCOV_MAX:
+      return ""
+    if agent.turn_count - self.last_turn < REGCOV_EVERY:
+      return ""
     try:
       res = await agent.session.exec(_cmd(_COVER_SCRIPT, json.dumps(expected)), 90)
     except Exception:  # pylint: disable=broad-except
-      return {}
+      return ""
     r = _parse(res.get("output") or "", "REGCOV:")
     if r and r.get("cands") == 0:
       self.available = False  # the sweep found no requirement clauses: nothing to compare with
-      return {}
-    if not r.get("cands") or not r.get("registers"):
-      return {}
-    return r
-
-  async def maybe(self, agent: Any, expected: list[str]) -> str:
-    if self.count >= REGCOV_MAX or agent.turn_count - self.last_turn < REGCOV_EVERY:
       return ""
-    r = await self._probe(agent, expected)
-    if not r:
+    if not r.get("cands"):
+      return ""
+    if not r.get("registers"):
       return ""
     key = f"{r.get('rows')}:{r.get('covered')}"
     if key == self.last_key:
@@ -414,34 +332,4 @@ class RegisterCoverage:
     msg = coverage_message(r, agent.turn_count)
     if msg:
       self.count += 1
-    return msg
-
-  async def finish_gate(
-      self,
-      agent: Any,
-      expected: list[str],
-      left: float | None = None,
-  ) -> str:
-    """Once-only finish check when active documents or half the sweep look uncited."""
-    if self.finish_checked or (left is not None and left < 180):
-      return ""
-    r = await self._probe(agent, expected)
-    if not r:
-      return ""
-    never = r.get("never_cited") or []
-    cands, cov = r.get("cands") or 0, r.get("covered") or 0
-    if not never and not (cands >= 10 and cov / cands < 0.50):
-      return ""
-    msg = finish_message(r, agent.turn_count)
-    if not msg:
-      return ""
-    self.finish_checked = True
-    await agent.telemetry.emit(
-        "finish_gate_register",
-        turn=agent.turn_count,
-        cands=cands,
-        covered=cov,
-        rows=r.get("rows"),
-        never_cited=len(never),
-    )
     return msg

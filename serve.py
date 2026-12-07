@@ -36,8 +36,8 @@ if _HERE not in sys.path:
 import openai
 import taskbridge
 
-from harness import auditor
 from harness import checker as checker_mod
+from harness import deliverables
 from harness import docx_writer
 from harness import fulltext
 from harness import images
@@ -160,9 +160,11 @@ def cut_reasoning_note(reasoning: str, keep: int = CUT_REASONING_KEEP) -> str:
 class Agent:
   """Coordinates the single-agent engineering loop, tools, vault, checks, and reviews."""
 
+  # --- Workspace & deliverable discovery ---
+
   def __init__(self, session: taskbridge.Session):
     self.session = session
-    # T-019: image input, unless the declared model is text-only (gpt-oss).
+    # Enable vision input unless the declared model is text-only.
     self.vision = images.vision_enabled(os.environ.get("MODEL_NAME", ""))
     self.pending_images: list[dict[str, Any]] = []
     self.pictures_viewed = 0
@@ -171,7 +173,7 @@ class Agent:
         if (self.vision or t["function"]["name"] != "view_image")
     ]
     self.mcp: dict[str, tuple[MCPServer, dict[str, Any]]] = {}
-    self.app_actions = review_mod.AppActions()  # T-058: record changes the readers can see
+    self.app_actions = review_mod.AppActions()  # Records connected-app actions for deliverables review
     self.messages: list[dict[str, Any]] = []
     self.llm = LLMRuntime()
     self.telemetry = Telemetry(session)
@@ -212,8 +214,8 @@ class Agent:
     self._scripts_newer_than_deliv: bool = False
     self._last_written_hashes: dict[str, tuple[str, bool]] = {}
     self.keeper = Keeper()
-    self.coverage = review_mod.CheckCoverage()  # T-060
-    self.regcov = reqsweep.RegisterCoverage()  # T-064
+    self.coverage = review_mod.CheckCoverage()  # Verifies model-written checker covers hard requirements
+    self.regcov = reqsweep.RegisterCoverage()   # Tracks register coverage against normative requirements
     self.restored_turn: int = 0
     self._exit_restored: bool = False
     self.clean_workspace: bool = False
@@ -230,18 +232,18 @@ class Agent:
                                 REBUILD_LOCK_NUDGES)
     self.reviewer = review_mod.RequirementsReview()
     self.done_rule = review_mod.DoneRule()
-    self.build_lock = False           # T-055
+    self.build_lock = False           # Engages when board requirements remain missing
     self.still_missing: list[str] = []
     self._still_refused_at = 0
     self._deliv_fp = ""
-    self._content_fp = ""      # what the deliverables say (auditor.deliverables_content_fingerprint)
-    self._content_fp_of = ""   # the mtime fingerprint _content_fp was taken at
+    self._content_fp = ""      # Deliverable content digest (deliverables.deliverables_content_fingerprint)
+    self._content_fp_of = ""   # Mtime fingerprint when _content_fp was computed
     self.budget_extensions: int = 0
     self.run_start_left: float | None = None
     self.first_draft_notices: int = 0
     self.last_first_draft_turn: int = -999
     self.stall_rescues: int = 0
-    # T-009 checker, T-013 task mode
+    # Model-written deliverable checker and detected task mode
     self.task_mode: str = "calc"
     self.checker_state: dict[str, Any] = {"exists": False, "passed": False}
     self._checker_fp: str = ""
@@ -262,7 +264,7 @@ class Agent:
     stays there unless `workdir` holds no top-level files and exactly one subfolder, and the
     instruction names that subfolder by absolute path (calculation packages do: "/filesystem/
     <project>/..."). A lone `input/` folder beside `output/` is not a project folder: descending
-    into it wrote `output/solution.py` to `input/output/solution.py` (T-017).
+    into it would write `output/solution.py` to `input/output/solution.py`.
     """
     found = await self._single_subfolder()
     if found == self.session.workdir:
@@ -360,8 +362,10 @@ class Agent:
       self.summary_text = text.strip()
     self.session.final_message = self.final_answer()
 
+  # --- Main orchestration loop ---
+
   async def run(self) -> str:
-    """Runs the Lead Architect tool-calling loop until completion."""
+    """Runs the main engineering tool-calling loop until completion."""
     mcp = await self.connect_mcp()
     left = self.session.time_left()
     self.run_start_left = left
@@ -437,7 +441,7 @@ class Agent:
           " /tmp/_ple_vault/fulltext/<id>.txt:\n"
           + "\n".join(dossier_lines)
           + "]")
-    if REQ_SWEEP and not ft_res.get("error"):  # T-064
+    if REQ_SWEEP and not ft_res.get("error"):  # Extract normative requirements at turn 0
       rq_res = await reqsweep.build_requirements(self.session)
       await self.telemetry.emit("req_sweep", count=rq_res.get("count", 0), docs=rq_res.get("docs", 0))
       initial_user += reqsweep.intro_line(rq_res)
@@ -663,14 +667,14 @@ class Agent:
             continue
           if REQ_REVIEW and not self._trivial_task and not await self.missing_deliverables():
             exp_now = self.expected_deliverables()
-            fp_now = await auditor.deliverables_fingerprint(self.session, exp_now)
+            fp_now = await deliverables.deliverables_fingerprint(self.session, exp_now)
             review_msg = await self.reviewer.finish_gate(self, exp_now, fp_now)
             if review_msg:
               nudges = 0
               self.done_rule.reset()  # the finish review found gaps: not done after all
               self.messages.append({"role": "user", "content": review_msg})
               continue
-          accepted, feedback = await auditor.run_pre_finish_review(
+          accepted, feedback = await deliverables.run_pre_finish_review(
               self, text, left
           )
           if not accepted and feedback:
@@ -783,13 +787,13 @@ class Agent:
             " build script and run it now, so every deliverable exists with your best current"
             " values. Read further only for a specific gap, after they all exist.]")
       if expected and not missing_now:
-        deliv_fp = await auditor.deliverables_fingerprint(self.session, expected)
+        deliv_fp = await deliverables.deliverables_fingerprint(self.session, expected)
         self._deliv_fp = deliv_fp
         if PROGRESS_STOP and deliv_fp and deliv_fp != self._content_fp_of:
           # rebuild progress is judged on content: re-running an unchanged builder only moves
           # timestamps and random ids, and must not count as a rebuild (nor lift the lock)
           prev_content = self._content_fp
-          self._content_fp = (await auditor.deliverables_content_fingerprint(self.session, expected)
+          self._content_fp = (await deliverables.deliverables_content_fingerprint(self.session, expected)
                               or deliv_fp)
           self._content_fp_of = deliv_fp
           if prev_content and self._content_fp == prev_content:
@@ -811,7 +815,7 @@ class Agent:
         if should_inspect:
           self._last_inspected_deliv_fp = deliv_fp
           self._scripts_newer_than_deliv = False
-          defects, deliv_summary = await auditor.inspect_deliverables(
+          defects, deliv_summary = await deliverables.inspect_deliverables(
               self.session, expected, self.missing_deliverables
           )
           if defects:
@@ -855,7 +859,7 @@ class Agent:
           if "SAVE YOUR CALCULATIONS" in msg:
             await self.telemetry.emit("inline_nudge", turn=self.turn_count,
                                       inline=self.stopper.inline_since_build)
-          # its own message, not the tail of a tool result (Flash skimmed past those)
+          # Append as a standalone user message so the model reliably sees the directive.
           self.messages.append({"role": "user", "content": msg})
         elif action:
           await self.session.log(f"stop: {msg}")
@@ -881,7 +885,7 @@ class Agent:
             await self.telemetry.emit("done_signal", turn=self.turn_count,
                                       items=len(self.reviewer.board_items))
           extra = await self.binding_board(missing_now)
-          reg = await self.regcov.maybe(self, expected)  # T-064
+          reg = await self.regcov.maybe(self, expected)
           self.messages.append({"role": "user", "content": board + "".join(
               "\n" + m for m in (extra, reg, done_msg) if m)})
       if self.done_rule.stop_due(self.turn_count):
@@ -1016,6 +1020,8 @@ class Agent:
       if self.prompt_tokens > self.llm.compact_at():
         await self.compact()
 
+  # --- Deliverable checks, progress boards, and pacing ---
+
   async def clause_search(self, **kwargs: Any) -> str:
     """Full-text clause search over every project document (see harness/fulltext.py)."""
     allowed = {"query", "doc", "outline", "include_superseded", "limit"}
@@ -1050,10 +1056,8 @@ class Agent:
     prev = self.checker_state
     self.checker_state = res
     if not res.get("exists"):
-      # No model-written checker: still keep the deliverables while they all exist (and pass the
-      # format check, else a format-only result exists above), so a later rebuild that loses
-      # content is caught and undone at exit. Overnight iteration 2: heat wrote no checker, and a
-      # rebuild replaced a 2.6 kB register and 1.4 kB design basis with 100- and 27-byte stubs.
+      # Even without a model-written checker, snapshot complete deliverables once they pass format
+      # checks so a later destructive rewrite can be detected and restored at exit.
       if expected and not await self.missing_deliverables():
         warn = await self.keeper.after_check(self, expected, True)
         return warn
@@ -1067,7 +1071,7 @@ class Agent:
     warn = await self.keeper.after_check(self, expected, bool(res.get("passed")))
     cov = ""
     if self.coverage.due(res, bool((prev or {}).get("passed"))):
-      cov = await self.coverage.run(self, res)  # T-060
+      cov = await self.coverage.run(self, res)
       cov = ("\n" + cov) if cov else ""
     if res.get("passed") and prev.get("passed") and not force:
       return warn + cov
@@ -1162,7 +1166,7 @@ class Agent:
     return ""
 
   async def binding_board(self, missing_now: list[str]) -> str:
-    """T-055: after a board, engage the build lock or name the requirements still missing ("" if neither)."""
+    """After a progress board, engages the build lock or names open requirements ("" if neither)."""
     if not BOARD_LOCK:
       return ""
     prev, now = self.reviewer.prev_items, self.reviewer.board_items
@@ -1397,7 +1401,7 @@ class Agent:
     await self.package_safety_net("finish")
     summary = ""
     try:
-      _, summary = await auditor.inspect_deliverables(
+      _, summary = await deliverables.inspect_deliverables(
           self.session, self.expected_deliverables(), self.missing_deliverables
       )
     except Exception:
@@ -1547,6 +1551,8 @@ class Agent:
         )
         // 4
     )
+
+  # --- Tool execution & context compaction ---
 
   async def run_tool(
       self, name: str, args: dict[str, Any], missing_now: list[str] | None = None
@@ -1774,7 +1780,7 @@ class Agent:
         light_until=None if whole_step else self.light_think_until, step=self._light_step)
 
   async def complete_main(self, head: str, no_think: bool = False) -> Any:
-    """One main-loop model call; queued pictures ride along on this call only (T-019).
+    """Runs one main-loop model call; queued images attach to this call only.
 
     If the endpoint rejects the pictures (a text-only model, an unsupported format), image
     input is switched off for the rest of the run and the call is retried without them.
@@ -1846,7 +1852,7 @@ class Agent:
 
   async def view_image(self, path: str, page: Any = None, region: Any = None,
                        max_side: Any = None) -> str:
-    """Queues an image file or PDF page for the model's next turn (T-019)."""
+    """Queues an image file or PDF page for the model's next turn."""
     pic, err = await self.render_picture(path, page, region, max_side)
     if pic is None:
       return err
@@ -1858,7 +1864,7 @@ class Agent:
                               width=pic["width"], height=pic["height"])
     note = self.picture_note(pic)
     self.pictures_viewed = getattr(self, "pictures_viewed", 0) + 1
-    if self.pictures_viewed in (1, 10, 25):  # T-029: numbers off drawings are easy to misread
+    if self.pictures_viewed in (1, 10, 25):  # Guard against misreading fine drawing values without verification
       note += (" Before you use a number read from a picture (a dimension, elevation,"
                " rating, schedule value), confirm it with a second look (a closer crop, another"
                " view or another sheet that shows it) and note its source (file, sheet,"
@@ -1899,7 +1905,7 @@ class Agent:
 
   async def write_docx(self, path: str, markdown: str | None = None,
                        source: str | None = None, title: str | None = None) -> str:
-    """Builds a .docx from Markdown in the serve container and writes it (T-028)."""
+    """Builds a .docx from Markdown in the serve container and writes it."""
     if not str(path).lower().endswith(".docx"):
       return "error: path must end in .docx"
     resolved = self.path(path)
@@ -2007,9 +2013,8 @@ class Agent:
     results = [
         (n, m) for n, m in enumerate(self.messages) if m["role"] == "tool"
     ]
-    # The chars/4 estimate runs low on code and numbers (Qwen: ~73k estimated for 101k measured).
-    # Scale it by the provider's last measured count, or a "successful" one-result cut repeats
-    # on every turn (overnight iteration 2: 5 turns in a row) without the context ever shrinking.
+    # The chars/4 heuristic underestimates token density on code and numeric tables; scale by the
+    # provider's last measured prompt_tokens so compaction actually shrinks context below target.
     est0 = self.estimate_prompt_tokens()
     ratio = min(2.0, max(1.0, self.prompt_tokens / est0)) if est0 and self.prompt_tokens else 1.0
     before_tokens = max(int(est0 * ratio), self.prompt_tokens)
@@ -2231,6 +2236,8 @@ class Agent:
     self.prompt_tokens = self.estimate_prompt_tokens()
     return True
 
+
+# --- Entrypoint ---
 
 async def solve(session: taskbridge.Session) -> str:
   """Runs `Agent` on `session` and returns the final answer."""

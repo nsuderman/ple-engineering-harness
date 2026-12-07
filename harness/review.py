@@ -1,4 +1,4 @@
-"""Requirements review (lean mode): a second reader compares the task with what is on disk.
+"""Requirements review: a second reader compares the task with what is on disk.
 
 A model's own checks only test what it thought to check, which can pass stubs, partial tables,
 or incomplete deliverables. So at a few points the harness makes one tool-free call: the task

@@ -378,7 +378,7 @@ def response_input(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
       })
     elif m["role"] != "assistant":
       content = m["content"]
-      if isinstance(content, list):  # text and pictures (T-019)
+      if isinstance(content, list):  # Multimodal content (text + attached images)
         content = [
             {"type": "input_image", "image_url": p["image_url"]["url"]}
             if p.get("type") == "image_url"
@@ -1349,9 +1349,8 @@ class LLMRuntime:
   def prefix_cache_active(self) -> bool:
     """True once the provider serves most prompt tokens from its prefix cache.
 
-    Then every edit to old history costs a full-price resend of the whole prompt (seen with
-    Gemini: one trim turned a 79k-token call from 95% cached to 4%), so history is left alone
-    until it must shrink.
+    Then every edit to old history invalidates the provider's prefix cache and triggers a
+    full-price resend, so history is left alone until it must shrink.
     """
     return self.cache_prompt_tokens >= 20000 and self.cache_hit_tokens >= 0.5 * self.cache_prompt_tokens
 

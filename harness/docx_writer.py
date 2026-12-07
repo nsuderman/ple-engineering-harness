@@ -1,4 +1,4 @@
-"""Builds Word documents from Markdown in the serve container (T-028).
+"""Builds Word documents from Markdown in the serve container.
 
 Memos, letters and review packages are often due as `.docx`, and only some task containers
 install python-docx. The `write_docx` tool takes Markdown, builds the document here and writes

@@ -386,7 +386,7 @@ async def run_pre_finish_review(
         " reflect your latest fixes, verify them, then finish.",
     )
 
-  # T-009: the model-written checker must pass before a finish is accepted.
+  # Require the model-written deliverable checker to pass before accepting finish.
   if hasattr(agent, "maybe_run_checker"):
     note = await agent.maybe_run_checker(expected, force=True)
     state = getattr(agent, "checker_state", {}) or {}

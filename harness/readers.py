@@ -1,4 +1,4 @@
-"""Standard-library readers for project files the text index did not cover (T-022).
+"""Standard-library readers for project files the text index did not cover.
 
 `READERS_SRC` is Python source pasted into the scripts that run inside the task container
 (the full-text build and the vault audit), so it may use the standard library only. It

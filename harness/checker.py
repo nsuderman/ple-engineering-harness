@@ -1,6 +1,6 @@
 """Runs the model-written deliverable checker (`check_deliverables.py`).
 
-In the contract step the model writes `<project_dir>/check_deliverables.py` from the deliverable
+During execution, the model writes `<project_dir>/check_deliverables.py` from the deliverable
 schema the task specifies: file names, archive members, sheets, columns, layers, row tags,
 sections, row counts. The harness runs it whenever the deliverables or the checker change and
 before accepting a finish, and shows the failures to the model. This makes format and parse

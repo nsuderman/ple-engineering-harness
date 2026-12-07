@@ -42,7 +42,8 @@ The serve container hosts heavy document/CAD libraries (`Pillow`, `PyMuPDF`, `py
 |---|---|
 | `serve.py` | Main TaskBridge entrypoint, tool dispatch, context compaction, and exit lifecycle |
 | `taskbridge.py` | Upstream TaskBridge WebSocket protocol client and session manager |
-| `harness/config.py` | Effort profiles (`low`/`medium`/`high`/`max`), lean runtime defaults, and env overrides |
+| `harness/agents.py` | System prompt templates and environment package formatting |
+| `harness/config.py` | Effort profiles (`low`/`medium`/`high`/`max`), runtime defaults, and env overrides |
 | `harness/llm.py` | Streaming client (Chat Completions + Responses API), prefix-cache preservation, loop cutoff, retries, and `400` auto-remedies |
 | `harness/tools.py` | Function-tool schemas, AST syntax/placeholder checks on Python writes, and output spillover |
 | `harness/fulltext.py` | Turn-0 full-text extraction (`/tmp/_ple_vault/fulltext/`) and `clause_search` (keyword/phrase/regex + outlines) |
@@ -54,10 +55,9 @@ The serve container hosts heavy document/CAD libraries (`Pillow`, `PyMuPDF`, `py
 | `harness/keeper.py` | Tracks last passing deliverables (`/tmp/_ple_keep/good`) and content high-water mark (`/tmp/_ple_keep/peak`), restoring at exit on regression |
 | `harness/review.py` | Digest builder, requirements gap review, progress boards, `DoneRule`, and `CheckCoverage` |
 | `harness/stop_rule.py` | `ProgressStop`: token ceiling, stale-build nudges, inline-calculation nudges, and rebuild lock |
-| `harness/guardrails.py` | Prompt deliverable discovery, baseline tracking, focus/build/rebuild locks, and anti-loop/anti-delete guards |
+| `harness/guardrails.py` | Prompt deliverable discovery, task-mode detection, baseline tracking, focus/build/rebuild locks, and anti-loop/anti-delete guards |
 | `harness/safety_net.py` | Builds or refreshes `.zip` deliverables at finish/exit from staged files when missing, invalid, or stale |
-| `harness/auditor.py` | Programmatic deliverable integrity inspection, fingerprints, and pre-finish checks |
-| `harness/guardrails.py` | Deliverable discovery, task-mode detection, focus/build/rebuild locks, and anti-loop guards |
+| `harness/deliverables.py` | Programmatic deliverable integrity inspection, fingerprints, and pre-finish checks |
 | `harness/skills.py` / `harness/skills/` | On-demand deliverable format checklists (`fmt_ifc_ifcopenshell`, `fmt_dxf_ezdxf`, `fmt_excel_openpyxl`, `fmt_csv_md_zip`) |
 | `harness/vault.py` | Turn-0 metadata/conflict graph (`CONFLICTS.md`, `DECISIONS.md`, `vault_search`, `vault_tag`) |
 | `harness/telemetry.py` | Structured JSONL event stream (`/tmp/_ple_vault/harness_events.jsonl`) |
@@ -75,7 +75,6 @@ The serve container hosts heavy document/CAD libraries (`Pillow`, `PyMuPDF`, `py
 
 | Variable | Default | Description |
 |---|---|---|
-| `HARNESS_MODE` | `lean` | Single-agent lean mode (`clause_search`, `checker`, `ProgressStop`, `Keeper`, `review`, `safety_net`). |
 | `HARNESS_EFFORT` | `high` | Reasoning/output profile (`low`, `medium`, `high`, `max`). `medium` and `high` default to `32000` max output tokens. |
 | `COMPACT_AT_TOKENS` | `96000` | Prompt token threshold for compaction; raise for large-window frontier models. |
 | `MAX_OUTPUT_TOKENS` | `32000` | Max completion tokens per call (clamped to remaining context window). |

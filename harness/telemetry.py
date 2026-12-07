@@ -1,4 +1,4 @@
-"""Structured JSONL telemetry emitter compatible with ple-dashboard/app.py."""
+"""Structured JSONL telemetry emitter for structured per-run diagnostics."""
 
 from __future__ import annotations
 

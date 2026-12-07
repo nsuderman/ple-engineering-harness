@@ -97,16 +97,16 @@ _GATE_ALLOW_BASH_RE = re.compile(
 )
 
 
-# Lean mode: under the focus lock, inline code (python -c / python - <<EOF) also counts as running
-# a script. Lean v2 on MEP spent turns writing throwaway probe files only to lift the lock while it
-# learned a library's API; reading sources (cat/grep/head) is still paused.
+# Under the focus lock, inline Python commands (python -c / python - <<EOF) count as execution
+# steps so the agent can probe APIs without creating throwaway scripts, while read-only source
+# browsing stays paused.
 SHRINK_MIN_CHARS = 1500
 SHRINK_RATIO = 0.5
 
 _GATE_ALLOW_INLINE_RE = re.compile(r"\bpython\d*\s+(?:-c\b|-\s*<<)", re.I)
 
 # The harness's own telemetry, written beside the vault. It holds only the model's earlier calls, but
-# reading it costs turns and context (seen: a model grepping llm_audit.jsonl for hints).
+# reading it costs turns and context (prevents wasting turns and context inspecting internal harness logs).
 HARNESS_LOGS_RE = re.compile(r"\b(?:llm_audit|harness_events)\.jsonl\b")
 
 # A shell command that changes files in place. Running the identical one a third time usually

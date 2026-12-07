@@ -1,4 +1,4 @@
-"""Image input for the model (T-019): image files, PDF pages and image results from app tools.
+"""Image input for the model: image files, PDF pages and image results from app tools.
 
 The `view_image` tool returns text to the conversation and queues the picture. The picture is
 sent with the next model call only, as a short user message after the tool results, so the

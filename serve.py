@@ -727,6 +727,15 @@ class Agent:
             )
             self.messages.append({"role": "user", "content": apps_msg})
             continue
+          if not self._trivial_task and not await self.missing_deliverables():
+            reg_msg = await self.regcov.finish_gate(
+                self, self.expected_deliverables(), left
+            )
+            if reg_msg:
+              nudges = 0
+              self.done_rule.reset()
+              self.messages.append({"role": "user", "content": reg_msg})
+              continue
           thin_msg = self.thin_final_refusal(text, left)
           if thin_msg:
             nudges = 0

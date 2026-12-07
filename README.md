@@ -7,7 +7,7 @@
 
 A model-agnostic, task-agnostic single-agent engineering harness for **Physical-Engineering's Last Exam (PLEBench)** built on `taskbridge.py`. It pairs a lightweight stdlib-only knowledge vault inside the isolated task container with heavy format-generic verification (`ifcopenshell` 3D BVH clash detection, PyMuPDF/Pillow vision rendering, `python-docx` generation) inside the serve container.
 
-> **Companion Visual Writeup:** [sudcosolutions.com/ple-writeup.html](https://sudcosolutions.com/ple-writeup.html)
+> **Companion Visual Writeup:** [writeup-review branch](https://github.com/nsuderman/ple-engineering-harness/tree/writeup-review)
 
 - **Fair-play & portability:** Zero task-name detection, zero grader inspection, zero hardcoded task values, single declared `google-cloud/gemini-4-neon` model across all calls, and pure function tools running inside the task container.
 
@@ -47,11 +47,11 @@ Evaluated on the full **29-task official PLEBench dev set** (`kit` v1):
 
 ### Visual Overview
 
-![Architecture Diagram](https://sudcosolutions.com/fig1-architecture.png)
+![Architecture Diagram](https://raw.githubusercontent.com/nsuderman/ple-engineering-harness/writeup-review/figures/fig1_architecture_kaggle.png)
 
-![Cost-Score Pareto Frontier](https://sudcosolutions.com/fig2-pareto.png)
+![Cost-Score Pareto Frontier](https://raw.githubusercontent.com/nsuderman/ple-engineering-harness/writeup-review/figures/fig2_pareto_kaggle.png)
 
-![29-Task Score Breakdown](https://sudcosolutions.com/fig3-breakdown.png)
+![29-Task Score Breakdown](https://raw.githubusercontent.com/nsuderman/ple-engineering-harness/writeup-review/figures/fig3_breakdown_kaggle.png)
 
 ---
 

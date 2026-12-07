@@ -43,6 +43,26 @@ _INPUT_VETO_RE = re.compile(
 _OUTPUT_DIRS = ("output/", "outputs/", "submission/", "deliverables/")
 _INPUT_PREFIXES = ("input/", "inputs/", "docs/", "doc/", "reference/", "references/", "library/",
                    "templates/", "project/")
+_CALC_EXTS = (".xlsx", ".xlsm", ".csv", ".dxf", ".ifc", ".json", ".py", ".inp", ".idf", ".xml",
+              ".yaml", ".yml", ".step", ".stp", ".dwg")
+_DOC_EXTS = (".docx", ".doc", ".pdf", ".md", ".txt", ".rtf", ".html")
+
+
+def detect_task_mode(expected: list[str], instruction: str, n_mcp_servers: int) -> str:
+  """Returns `calc` or `document` from the deliverables, the instruction and MCP presence."""
+  exts = [posixpath.splitext(p.lower())[1] for p in expected or []]
+  if any(e in _CALC_EXTS for e in exts):
+    return "calc"
+  low = (instruction or "").lower()
+  calc_cues = sum(low.count(c) for c in (".xlsx", ".dxf", ".ifc", ".csv", "workbook", "spreadsheet",
+                                          "calculation package", "schedule sheet", "constraint register"))
+  if ".zip" in exts:
+    return "calc" if calc_cues >= 1 else "document"
+  if exts and all(e in _DOC_EXTS for e in exts):
+    return "calc" if calc_cues >= 3 else "document"
+  if n_mcp_servers > 0:
+    return "document"
+  return "calc" if calc_cues >= 2 else "document"
 
 
 def _sentence_before(text: str, pos: int, limit: int = 200) -> str:
@@ -407,9 +427,9 @@ class Guardrails:
 
     1. Focus lock (`gate_read_only`): engaged on a long stall or in the final stretch with
        deliverables missing; released by the next disk progress. While engaged, exploration
-       (raw-source read_file, vault_search, parallel_workers, read-only bash) is refused with
-       one consistent message; writing, running scripts, clause_search, vault_tag, load_skill,
-       run_auditor and reading the agent's own files / vault ledgers stay open.
+       (raw-source read_file, vault_search, read-only bash) is refused with one consistent
+       message; writing, running scripts, clause_search, vault_tag, load_skill, and reading
+       the agent's own files / vault ledgers stay open.
     2. Anti-loop guards: identical rewrite without running, the same call three times, and the
        same file change a third time within the last TOGGLE_WINDOW edits (toggling).
     1b. Rebuild lock (`rebuild_lock`): engaged after repeated unanswered rebuild requests; released
@@ -418,12 +438,10 @@ class Guardrails:
     1c. Build lock (`build_lock`): engaged when two progress boards in a row find no progress
        while deliverables are missing; released when every deliverable exists. Same allow-list as
        the rebuild lock.
-    3. run_auditor needs deliverables on disk.
-    4. A shell `rm` of code or prose the agent wrote is refused once (send it again to confirm).
-    5. A write_file that shrinks a file the agent wrote (SHRINK_MIN_CHARS or more) to under
+    3. A shell `rm` of code or prose the agent wrote is refused once (send it again to confirm).
+    4. A write_file that shrinks a file the agent wrote (SHRINK_MIN_CHARS or more) to under
        SHRINK_RATIO of its size is refused once (send it again to confirm) so a full builder
        cannot be accidentally overwritten by a stub or short inspection script.
-    The workflow engine never blocks; there is no scratch-script lock.
     """
     del turn_count, max_turns, scratch_scripts_written
     if name in ("bash", "read_file", "view_image") and HARNESS_LOGS_RE.search(json.dumps(args or {})):
@@ -433,16 +451,9 @@ class Guardrails:
           " telemetry, not task material. Work from the task's files.",
           "harness_log",
       )
-    if name == "run_auditor" and missing_now:
-      return (
-          False,
-          "BLOCKED (auditor prerequisite): deliverables are still missing on"
-          f" disk ({', '.join(missing_now)}). Build them first.",
-          "auditor_missing_deliverables",
-      )
 
     if rebuild_lock or build_lock:
-      allowed = name in ("write_file", "write_docx", "edit_file", "load_skill", "run_auditor")
+      allowed = name in ("write_file", "write_docx", "edit_file", "load_skill")
       if name in ("read_file", "view_image") and isinstance(args, dict):
         resolved = path_resolver(str(args.get("path", "")))
         allowed = resolved in wrote_files or resolved in _VAULT_LEDGER_PATHS
@@ -487,7 +498,7 @@ class Guardrails:
 
     if gate_read_only:
       allowed = name in ("write_file", "write_docx", "edit_file", "vault_tag", "load_skill",
-                         "run_auditor", "clause_search")
+                         "clause_search")
       if name in ("read_file", "view_image") and isinstance(args, dict):
         resolved = path_resolver(str(args.get("path", "")))
         allowed = resolved in wrote_files or resolved in _VAULT_LEDGER_PATHS

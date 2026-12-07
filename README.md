@@ -42,7 +42,7 @@ The serve container hosts heavy document/CAD libraries (`Pillow`, `PyMuPDF`, `py
 |---|---|
 | `serve.py` | Main TaskBridge entrypoint, tool dispatch, context compaction, and exit lifecycle |
 | `taskbridge.py` | Upstream TaskBridge WebSocket protocol client and session manager |
-| `harness/config.py` | Effort profiles (`low`/`medium`/`high`/`max`), `HARNESS_MODE` defaults, and env overrides |
+| `harness/config.py` | Effort profiles (`low`/`medium`/`high`/`max`), lean runtime defaults, and env overrides |
 | `harness/llm.py` | Streaming client (Chat Completions + Responses API), prefix-cache preservation, loop cutoff, retries, and `400` auto-remedies |
 | `harness/tools.py` | Function-tool schemas, AST syntax/placeholder checks on Python writes, and output spillover |
 | `harness/fulltext.py` | Turn-0 full-text extraction (`/tmp/_ple_vault/fulltext/`) and `clause_search` (keyword/phrase/regex + outlines) |
@@ -56,10 +56,10 @@ The serve container hosts heavy document/CAD libraries (`Pillow`, `PyMuPDF`, `py
 | `harness/stop_rule.py` | `ProgressStop`: token ceiling, stale-build nudges, inline-calculation nudges, and rebuild lock |
 | `harness/guardrails.py` | Prompt deliverable discovery, baseline tracking, focus/build/rebuild locks, and anti-loop/anti-delete guards |
 | `harness/safety_net.py` | Builds or refreshes `.zip` deliverables at finish/exit from staged files when missing, invalid, or stale |
-| `harness/skills.py` / `harness/skills/` | On-demand workflow and format checklists (`fmt_ifc_ifcopenshell`, `fmt_dxf_ezdxf`, `fmt_excel_openpyxl`, `fmt_csv_md_zip`) |
-| `harness/vault.py` | Turn-0 metadata/conflict graph (`CONFLICTS.md`, `DECISIONS.md`, `vault_search`, `vault_tag`) and optional cluster briefs |
-| `harness/workflow.py` | 4-step workflow tracker (`contract` → `draft` → `refine` → `audit_fix`) and `calc`/`document` mode routing |
-| `harness/auditor.py` / `harness/subagents.py` | Multi-agent independent auditors and isolated parallel worker sub-agents (used when `HARNESS_MODE=full`) |
+| `harness/auditor.py` | Programmatic deliverable integrity inspection, fingerprints, and pre-finish checks |
+| `harness/guardrails.py` | Deliverable discovery, task-mode detection, focus/build/rebuild locks, and anti-loop guards |
+| `harness/skills.py` / `harness/skills/` | On-demand deliverable format checklists (`fmt_ifc_ifcopenshell`, `fmt_dxf_ezdxf`, `fmt_excel_openpyxl`, `fmt_csv_md_zip`) |
+| `harness/vault.py` | Turn-0 metadata/conflict graph (`CONFLICTS.md`, `DECISIONS.md`, `vault_search`, `vault_tag`) |
 | `harness/telemetry.py` | Structured JSONL event stream (`/tmp/_ple_vault/harness_events.jsonl`) |
 
 ## Key Capabilities
@@ -73,16 +73,16 @@ The serve container hosts heavy document/CAD libraries (`Pillow`, `PyMuPDF`, `py
 
 ## Configuration (`submission.yaml` `env:`)
 
-| Variable | Default (`lean` / `full`) | Description |
+| Variable | Default | Description |
 |---|---|---|
-| `HARNESS_MODE` | `full` (`lean` recommended for frontier models) | `lean` runs a single agent with `clause_search`, `checker`, `ProgressStop`, `Keeper`, `review`, and `safety_net` (skipping vault briefs, subagents, and multi-agent audit rounds). |
+| `HARNESS_MODE` | `lean` | Single-agent lean mode (`clause_search`, `checker`, `ProgressStop`, `Keeper`, `review`, `safety_net`). |
 | `HARNESS_EFFORT` | `high` | Reasoning/output profile (`low`, `medium`, `high`, `max`). `medium` and `high` default to `32000` max output tokens. |
-| `COMPACT_AT_TOKENS` | `96000` (`lean`) / `150000` (`full`) | Prompt token threshold for compaction; raise for large-window frontier models. |
+| `COMPACT_AT_TOKENS` | `96000` | Prompt token threshold for compaction; raise for large-window frontier models. |
 | `MAX_OUTPUT_TOKENS` | `32000` | Max completion tokens per call (clamped to remaining context window). |
 | `MAX_REASONING_CHARS` | `24000` (`high`) | Reasoning-char guard before retrying with lighter thinking (`0` disables on frontier models). |
-| `STOP_RULE` | `progress` (`lean`) / `turns` (`full`) | `progress` stops on `DoneRule`, `TOKEN_CEILING`, or model completion rather than a fixed turn count. |
+| `STOP_RULE` | `progress` | `progress` stops on `DoneRule`, `TOKEN_CEILING`, or model completion rather than a fixed turn count. |
 | `TOKEN_CEILING` | `12000000` | Total prompt + completion token ceiling (`0` disables). |
-| `BOARD_EVERY` / `REQ_REVIEW` | `10` / `1` (`lean`) | Periodic progress board cadence (`0` disables) and deliverable requirements review toggle. |
+| `BOARD_EVERY` / `REQ_REVIEW` | `10` / `1` | Periodic progress board cadence (`0` disables) and deliverable requirements review toggle. |
 
 ## Verification
 

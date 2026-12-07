@@ -41,7 +41,6 @@ from harness import checker as checker_mod
 from harness import docx_writer
 from harness import fulltext
 from harness import images
-from harness import checkpoint
 from harness.keeper import Keeper
 from harness.stop_rule import ProgressStop
 from harness import review as review_mod
@@ -51,14 +50,11 @@ from harness.agents import (
     MCP_DIRECT,
     SUMMARY_PROMPT,
     SYSTEM,
-    WORKFLOW_CALC,
-    WORKFLOW_DOCUMENT,
     WORKFLOW_LEAN,
     PROGRESS_TIME_LINE,
     format_env_packages,
 )
 from harness.config import (
-    AUDITOR_MAX_ROUNDS,
     CONTEXT_FULL,
     DIRECT_MCP_CHARS,
     EFFORT,
@@ -93,7 +89,6 @@ from harness.config import (
     MIN_OUTPUT,
     MODEL,
     PARALLEL_AUDIT_WORKERS,
-    PARALLEL_WORKERS,
     STALL_GATE_TURNS,
     STALL_RESCUES,
     STALL_STOP_TURNS,
@@ -105,7 +100,7 @@ from harness.config import (
     UNREAD_KEEP,
     resolve_effort_profile,
 )
-from harness.guardrails import Guardrails, is_scratch_extract_file
+from harness.guardrails import Guardrails, detect_task_mode, is_scratch_extract_file
 from harness import safety_net
 from harness.llm import (
     CutOff,
@@ -121,11 +116,9 @@ from harness.llm import (
     visible,
 )
 from harness.skills import detect_formats, load_skill
-from harness.subagents import SubagentRunner
 from harness.telemetry import Telemetry
 from harness.tools import (
     MCP_TOOLS,
-    SUBAGENT_TOOLS,
     TOOLS,
     MCPServer,
     clip,
@@ -133,7 +126,6 @@ from harness.tools import (
     spill_or_clip,
 )
 from harness.vault import VaultManager
-from harness.workflow import WorkflowEngine, detect_task_mode
 
 # Backward-compatible aliases
 _is_scratch_extract_file = is_scratch_extract_file
@@ -166,7 +158,7 @@ def cut_reasoning_note(reasoning: str, keep: int = CUT_REASONING_KEEP) -> str:
 
 
 class Agent:
-  """Coordinates the Lead Architect loop, tools, vault, sub-agents, and audits."""
+  """Coordinates the single-agent engineering loop, tools, vault, checks, and reviews."""
 
   def __init__(self, session: taskbridge.Session):
     self.session = session
@@ -176,9 +168,7 @@ class Agent:
     self.pictures_viewed = 0
     self.tools = [
         t for t in TOOLS
-        if (PARALLEL_WORKERS or t["function"]["name"] != "parallel_workers")
-        and (self.vision or t["function"]["name"] != "view_image")
-        and not (LEAN and t["function"]["name"] == "run_auditor")
+        if (self.vision or t["function"]["name"] != "view_image")
     ]
     self.mcp: dict[str, tuple[MCPServer, dict[str, Any]]] = {}
     self.app_actions = review_mod.AppActions()  # T-058: record changes the readers can see
@@ -186,9 +176,7 @@ class Agent:
     self.llm = LLMRuntime()
     self.telemetry = Telemetry(session)
     self.vault = VaultManager(session, self.telemetry)
-    self.subagents = SubagentRunner()
     self.guardrails = Guardrails()
-    self.workflow = WorkflowEngine()
     self.finish_margin: float = FINISH_MARGIN_SEC
     self.wrote_files: set[str] = set()
     self.verified_since_last_write: bool = False
@@ -198,10 +186,7 @@ class Agent:
     self.think_caps_in_step: int = 0
     self.light_think_until: int = 0
     self._light_step: str = ""
-    self.qa_reviewed: bool = False
     self.task_md_brief: str = ""
-    self.workers_called_since_action: bool = False
-    self.scripts_audited: bool = False
     self.last_bash_output: str = ""
     self.last_compact_fail_turn: int = -999
     self.turns_since_write: int = 0
@@ -224,15 +209,8 @@ class Agent:
     self._deliverables_dirty: bool = False
     self._last_deliv_action_ok: bool = False
     self._last_inspected_deliv_fp: str = ""
-    self._last_audited_deliv_fp: str = ""
     self._scripts_newer_than_deliv: bool = False
     self._last_written_hashes: dict[str, tuple[str, bool]] = {}
-    self._last_subagent_files: int = 0
-    self._parallel_progress_credits: int = 0
-    self.auditor_ran: bool = False
-    self.audit_rounds: int = 0
-    self.last_audit_verdict: str = ""
-    self.last_audit_serious: int = 0
     self.keeper = Keeper()
     self.coverage = review_mod.CheckCoverage()  # T-060
     self.regcov = reqsweep.RegisterCoverage()  # T-064
@@ -245,7 +223,6 @@ class Agent:
     self._seen_docs: set[str] = set()
     self._viewed_pdfs: set[str] = set()
     self._unread_docs_refused: bool = False
-    self.audit_extensions: int = 0
     self.lean_build_nudged_at: int = 0
     # Time-based run length (see config: HARD_MAX_TURNS / TURN_EXTENSION).
     self.turn_budget: int = STOP_BACKSTOP_TURNS if PROGRESS_STOP else MAX_TURNS
@@ -397,157 +374,131 @@ class Agent:
     # Deliverables that already exist now (a stub to replace) count as missing until they change.
     await self.guardrails.record_baseline(self.session, self.expected_deliverables())
     await self.session.log(f"deliverables: {json.dumps(self.expected_deliverables())[:400]}")
-    await checkpoint.mark_start(self.session)
-    resumed = await checkpoint.maybe_resume(self)  # development only; off unless set
-    if not resumed:
-      audit_brief = ""
-      if PARALLEL_AUDIT_WORKERS > 0 and (left is None or left > 900):
-        (
-            audit_brief,
-            self.installed_packages,
-            self.missing_packages,
-            self.task_md_brief,
-        ) = await self.vault.parallel_audit(
-            self.llm,
-            self.finish_margin,
-            self.expected_deliverables(),
-            self.remedy,
-        )
-      ft_res = await fulltext.build_fulltext(self.session, FULLTEXT_BUDGET_SEC)
-      await self.session.log(f"fulltext: {json.dumps(ft_res)[:300]}")
-      await self.telemetry.emit("fulltext", **{k: v for k, v in ft_res.items() if k != "error"},
-                                error=ft_res.get("error", ""))
-      self.task_mode = TASK_MODE if TASK_MODE in ("calc", "document") else detect_task_mode(
-          self.expected_deliverables(), self.session.instruction or "", len(self.mcp))
-      self.clean_workspace = (
-          self.task_mode == "document"
-          or bool(self.mcp)
-          or any(p.endswith("/") for p in self.expected_deliverables())
+    audit_brief = ""
+    if PARALLEL_AUDIT_WORKERS > 0 and (left is None or left > 900):
+      (
+          audit_brief,
+          self.installed_packages,
+          self.missing_packages,
+          self.task_md_brief,
+      ) = await self.vault.parallel_audit(
+          self.llm,
+          self.finish_margin,
+          self.expected_deliverables(),
+          self.remedy,
       )
-      self._trivial_task = (
-          len((self.session.instruction or "").strip()) < 400
-          and not self.mcp
-          and not ft_res.get("docs")
-      )
-      self._doc_catalog = [
-          d for d in (ft_res.get("doc_catalog") or [])
-          if isinstance(d, dict) and d.get("id")
-      ]
-      await self.session.log(f"task mode: {self.task_mode}" + (" (clean workspace)" if self.clean_workspace else ""))
-      initial_user = self.session.instruction
-      if audit_brief:
-        initial_user = f"{initial_user}\n\n{audit_brief}"
-      if ft_res.get("not_indexed_count"):
-        listed = ft_res.get("not_indexed") or []
-        more = ft_res["not_indexed_count"] - len(listed)
-        initial_user += (
-            f"\n\n[Files not in the text index: {ft_res['not_indexed_count']}"
-            f" ({ft_res.get('images', 0)} images). Open them with view_image (images, drawing"
-            " sheets, PDF pages) or bash: " + ", ".join(listed)
-            + (f", and {more} more in /tmp/_ple_vault/fulltext/NOT_INDEXED.txt" if more > 0 else "")
-            + "]")
-      drawing_pdfs = [p for p in (ft_res.get("drawing_pdfs") or []) if isinstance(p, str)]
-      if drawing_pdfs:
-        initial_user += (
-            f"\n\n[Drawing/plan PDFs detected ({len(drawing_pdfs)}): "
-            + ", ".join(drawing_pdfs[:20])
-            + ". Text extraction captures only title-block text on CAD/drawing sheets"
-            " — inspect relevant sheets with view_image (and zoom with region) to read"
-            " geometry, elevations, sections, and callouts.]")
-      dossier_lines = [ln for ln in (ft_res.get("dossier_lines") or []) if isinstance(ln, str)]
-      if len(dossier_lines) >= 3:
-        initial_user += (
-            f"\n\n[PROJECT RECORD DOSSIER — {len(self._doc_catalog)} indexed files"
-            " (full catalog at /tmp/_ple_vault/DOSSIER.md). Scan all folders before"
-            " drafting; open any relevant document via clause_search or"
-            " /tmp/_ple_vault/fulltext/<id>.txt:\n"
-            + "\n".join(dossier_lines)
-            + "]")
-      if REQ_SWEEP and not ft_res.get("error"):  # T-064
-        rq_res = await reqsweep.build_requirements(self.session)
-        await self.telemetry.emit("req_sweep", count=rq_res.get("count", 0), docs=rq_res.get("docs", 0))
-        initial_user += reqsweep.intro_line(rq_res)
-        if not rq_res.get("count"):
-          self.regcov.available = False
-      else:
+    ft_res = await fulltext.build_fulltext(self.session, FULLTEXT_BUDGET_SEC)
+    await self.session.log(f"fulltext: {json.dumps(ft_res)[:300]}")
+    await self.telemetry.emit("fulltext", **{k: v for k, v in ft_res.items() if k != "error"},
+                              error=ft_res.get("error", ""))
+    self.task_mode = TASK_MODE if TASK_MODE in ("calc", "document") else detect_task_mode(
+        self.expected_deliverables(), self.session.instruction or "", len(self.mcp))
+    self.clean_workspace = (
+        self.task_mode == "document"
+        or bool(self.mcp)
+        or any(p.endswith("/") for p in self.expected_deliverables())
+    )
+    self._trivial_task = (
+        len((self.session.instruction or "").strip()) < 400
+        and not self.mcp
+        and not ft_res.get("docs")
+    )
+    self._doc_catalog = [
+        d for d in (ft_res.get("doc_catalog") or [])
+        if isinstance(d, dict) and d.get("id")
+    ]
+    await self.session.log(f"task mode: {self.task_mode}" + (" (clean workspace)" if self.clean_workspace else ""))
+    initial_user = self.session.instruction
+    if audit_brief:
+      initial_user = f"{initial_user}\n\n{audit_brief}"
+    if ft_res.get("not_indexed_count"):
+      listed = ft_res.get("not_indexed") or []
+      more = ft_res["not_indexed_count"] - len(listed)
+      initial_user += (
+          f"\n\n[Files not in the text index: {ft_res['not_indexed_count']}"
+          f" ({ft_res.get('images', 0)} images). Open them with view_image (images, drawing"
+          " sheets, PDF pages) or bash: " + ", ".join(listed)
+          + (f", and {more} more in /tmp/_ple_vault/fulltext/NOT_INDEXED.txt" if more > 0 else "")
+          + "]")
+    drawing_pdfs = [p for p in (ft_res.get("drawing_pdfs") or []) if isinstance(p, str)]
+    if drawing_pdfs:
+      initial_user += (
+          f"\n\n[Drawing/plan PDFs detected ({len(drawing_pdfs)}): "
+          + ", ".join(drawing_pdfs[:20])
+          + ". Text extraction captures only title-block text on CAD/drawing sheets"
+          " — inspect relevant sheets with view_image (and zoom with region) to read"
+          " geometry, elevations, sections, and callouts.]")
+    dossier_lines = [ln for ln in (ft_res.get("dossier_lines") or []) if isinstance(ln, str)]
+    if len(dossier_lines) >= 3:
+      initial_user += (
+          f"\n\n[PROJECT RECORD DOSSIER — {len(self._doc_catalog)} indexed files"
+          " (full catalog at /tmp/_ple_vault/DOSSIER.md). Scan all folders before"
+          " drafting; open any relevant document via clause_search or"
+          " /tmp/_ple_vault/fulltext/<id>.txt:\n"
+          + "\n".join(dossier_lines)
+          + "]")
+    if REQ_SWEEP and not ft_res.get("error"):  # T-064
+      rq_res = await reqsweep.build_requirements(self.session)
+      await self.telemetry.emit("req_sweep", count=rq_res.get("count", 0), docs=rq_res.get("docs", 0))
+      initial_user += reqsweep.intro_line(rq_res)
+      if not rq_res.get("count"):
         self.regcov.available = False
-      step1_banner = ""
-      if LEAN:
-        self.workflow.enabled = False  # lean mode: no step engine, banners or step skills
-        # ...but the file-format skills for the deliverables still help (in full mode the draft
-        # step auto-loads them); a model without them can spend dozens of turns probing an API.
-        for fmt_skill in detect_formats(f"{self.session.instruction or ''}\n"
-                                        + "\n".join(self.expected_deliverables())):
-          body = load_skill(fmt_skill)
-          if not body.startswith("error:"):
-            initial_user += f"\n\n[FORMAT SKILL: `{fmt_skill}`]\n{body}"
-            await self.session.log(f"lean: format skill {fmt_skill} added to the task message")
-      else:
-        step1_banner = await self.workflow.init_state(
-            self.session,
-            self.project_dir,
-            self.task_md_brief,
-            self.expected_deliverables(),
-            instruction_text=self.session.instruction or "",
-            mode=self.task_mode,
-        )
-      if step1_banner:
-        initial_user = f"{initial_user}\n\n{step1_banner}"
+    else:
+      self.regcov.available = False
+    for fmt_skill in detect_formats(f"{self.session.instruction or ''}\n"
+                                    + "\n".join(self.expected_deliverables())):
+      body = load_skill(fmt_skill)
+      if not body.startswith("error:"):
+        initial_user += f"\n\n[FORMAT SKILL: `{fmt_skill}`]\n{body}"
+        await self.session.log(f"lean: format skill {fmt_skill} added to the task message")
 
-      env_pkg_text = format_env_packages(
-          self.installed_packages, self.missing_packages
+    env_pkg_text = format_env_packages(
+        self.installed_packages, self.missing_packages
+    )
+    system_text = SYSTEM.format(
+        workdir=self.project_dir,
+        mcp=mcp,
+        minutes=int(left / 60) if left else "unlimited",
+        env_packages=env_pkg_text,
+        image_tools=", view_image" if self.vision else "",
+        workflow_block=WORKFLOW_LEAN,
+    )
+    if PROGRESS_STOP:
+      system_text = re.sub(r"^- You have about .* minutes in total\..*$",
+                           lambda _: PROGRESS_TIME_LINE, system_text, count=1, flags=re.M)
+    if self.clean_workspace:
+      system_text += (
+          f"\n- Workspace hygiene: this workspace is graded as a whole. Put"
+          f" `check_deliverables.py` in `{checker_mod.CLEAN_CHECKER_PATH}` and keep helper"
+          " scripts or temporary notes under `/tmp/_ple_work/`; write only the requested"
+          f" final deliverables in `{self.project_dir}`."
       )
-      system_text = SYSTEM.format(
-          workdir=self.project_dir,
-          mcp=mcp,
-          minutes=int(left / 60) if left else "unlimited",
-          env_packages=env_pkg_text,
-          worker_tools=", parallel_workers" if PARALLEL_WORKERS else "",
-          image_tools=", view_image" if self.vision else "",
-          audit_tool="" if LEAN else ", and run_auditor",
-          workflow_block=(
-              WORKFLOW_LEAN if LEAN
-              else WORKFLOW_DOCUMENT if self.task_mode == "document" else WORKFLOW_CALC
-          ),
-      )
-      if PROGRESS_STOP:
-        system_text = re.sub(r"^- You have about .* minutes in total\..*$",
-                             lambda _: PROGRESS_TIME_LINE, system_text, count=1, flags=re.M)
-      if self.clean_workspace:
-        system_text += (
-            f"\n- Workspace hygiene: this workspace is graded as a whole. Put"
-            f" `check_deliverables.py` in `{checker_mod.CLEAN_CHECKER_PATH}` and keep helper"
-            " scripts or temporary notes under `/tmp/_ple_work/`; write only the requested"
-            f" final deliverables in `{self.project_dir}`."
-        )
-      self.messages = [
-          {"role": "system", "content": system_text},
-          {"role": "user", "content": initial_user},
-      ]
-      self.last_disk_fp = await self.guardrails.workspace_fingerprint(
-          self.session, self.project_dir, self.last_disk_fp
-      )
-      await self.telemetry.emit(
-          "run_start",
-          effort=HARNESS_EFFORT,
-          reasoning=EFFORT,
-          max_turns=MAX_TURNS,
-          hard_max_turns=HARD_MAX_TURNS,
-          stall_warn=STALL_WARN_TURNS,
-          stall_gate=STALL_GATE_TURNS,
-          stall_stop=STALL_STOP_TURNS,
-          model=MODEL,
-          expected=self.expected_deliverables(),
-          task_mode=self.task_mode,
-          harness_mode="lean" if LEAN else "full",
-          stop_rule=STOP_RULE,
-          token_ceiling=TOKEN_CEILING if PROGRESS_STOP else 0,
-          parallel_workers=PARALLEL_WORKERS,
-      )
+    self.messages = [
+        {"role": "system", "content": system_text},
+        {"role": "user", "content": initial_user},
+    ]
+    self.last_disk_fp = await self.guardrails.workspace_fingerprint(
+        self.session, self.project_dir, self.last_disk_fp
+    )
+    await self.telemetry.emit(
+        "run_start",
+        effort=HARNESS_EFFORT,
+        reasoning=EFFORT,
+        max_turns=MAX_TURNS,
+        hard_max_turns=HARD_MAX_TURNS,
+        stall_warn=STALL_WARN_TURNS,
+        stall_gate=STALL_GATE_TURNS,
+        stall_stop=STALL_STOP_TURNS,
+        model=MODEL,
+        expected=self.expected_deliverables(),
+        task_mode=self.task_mode,
+        harness_mode="lean",
+        stop_rule=STOP_RULE,
+        token_ceiling=TOKEN_CEILING if PROGRESS_STOP else 0,
+    )
 
     nudges, head, force_no_think_next = 0, "", False
     self.session.final_message = self.final_answer(getattr(self, "summary_text", ""))
-    self._ckpt_step = self.workflow.current_step if self.workflow.enabled else ""
     while True:
       self.turn_count += 1
       self._wrote_this_turn = False
@@ -578,9 +529,6 @@ class Agent:
         return await self.finish("Time is almost up.")
       use_no_think_turn = force_no_think_next
       force_no_think_next = False
-      step_now = self.workflow.current_step if self.workflow.enabled else ""
-      if step_now != self._light_step:
-        self._light_step, self.think_caps_in_step, self.light_think_until = step_now, 0, 0
       self.llm.light_think = self.turn_count <= self.light_think_until
       if use_no_think_turn:
         await self.session.log(
@@ -639,8 +587,7 @@ class Agent:
                 "Your previous reply entered a repetition loop (in text or tool"
                 " arguments) and was cut off without executing. Do not write a"
                 " huge monolithic script in one turn — split work into smaller"
-                " modular files or delegate independent parts with"
-                " `parallel_workers`, and make ONE clean tool call now."
+                " modular parts, and make ONE clean tool call now."
             ),
         })
         continue
@@ -680,9 +627,8 @@ class Agent:
                   f"Your reply hit the {self.llm.max_output}-token limit inside"
                   " internal reasoning without calling any tool. Thinking is"
                   " disabled for this retry turn — immediately emit ONE"
-                  " concrete tool call (`write_file`, `edit_file`, `bash`, or"
-                  " `parallel_workers`) now (split large scripts into modular"
-                  " files if needed)."
+                  " concrete tool call (`write_file`, `edit_file`, or `bash`)"
+                  " now (split large writes into smaller parts if needed)."
               ) + cut_reasoning_note(reply.reasoning),
           })
           continue
@@ -862,7 +808,6 @@ class Agent:
         self._deliverables_present = True
         if deliv_changed:
           self._deliverables_dirty = True
-          self.last_audit_verdict = ""
         if should_inspect:
           self._last_inspected_deliv_fp = deliv_fp
           self._scripts_newer_than_deliv = False
@@ -885,40 +830,13 @@ class Agent:
                 " EXECUTE them via bash to rebuild the deliverable(s), and"
                 " confirm the new output passes.]"
             )
-          else:
-            if deliv_summary:
-              self.messages[-1]["content"] += (
-                  "\n[PROGRAMMATIC DELIVERABLE CHECK — Structural check passed:\n"
-                  + deliv_summary[:1500]
-                  + "\nVerify all exact schemas, units, and constraints against"
-                  " `/tmp/_ple_vault/TASK_SPEC.md`.]"
-              )
-            if (
-                not LEAN
-                and self.audit_rounds == 0
-                and (self.turn_budget - self.turn_count) >= 4
-                and (left is None or left > max(self.finish_margin + 240, 600))
-                and bool(self.task_md_brief)
-            ):
-              audit_res = await auditor.run_independent_audit(
-                  self, trigger="auto_post_build"
-              )
-              if deliv_fp:
-                self._last_audited_deliv_fp = deliv_fp
-              self.messages[-1]["content"] += "\n" + audit_res["formatted_feedback"]
-      if (
-          not LEAN
-          and self.turn_count == max(1, self.turn_budget - 4)
-          and expected
-          and not missing_now
-          and (not self.auditor_ran or self._deliverables_dirty)
-      ):
-        self.messages[-1]["content"] += (
-            f"\n[PRE-FINISH AUDIT REMINDER — Turn {self.turn_count}/{self.turn_budget}:"
-            " Fix any remaining defects now (and execute updated scripts via"
-            " bash), or reply without calling tools on the next turn so the"
-            " independent audit gate runs before the turn budget ends.]"
-        )
+          elif deliv_summary:
+            self.messages[-1]["content"] += (
+                "\n[PROGRAMMATIC DELIVERABLE CHECK — Structural check passed:\n"
+                + deliv_summary[:1500]
+                + "\nVerify all exact schemas, units, and constraints against"
+                " `/tmp/_ple_vault/TASK_SPEC.md`.]"
+            )
       checker_note = await self.maybe_run_checker(expected)
       if checker_note:
         self.messages[-1]["content"] += f"\n{checker_note}"
@@ -984,37 +902,13 @@ class Agent:
           return await self.finish(
               f"The progress board found every requirement met at turn {self.done_rule.done_turn}"
               f" and the {self.done_rule.grace} turns for a last pass are over.")
-      workflow_note = await self.workflow.sync_after_turn(
-          self.session,
-          self.project_dir,
-          turn_count=self.turn_count,
-          max_turns=self.turn_budget,
-          tools_used=[c["name"] for c in reply.calls.values()],
-          wrote_this_turn=self._wrote_this_turn,
-          missing_deliverables=missing_now,
-          expected_deliverables=expected,
-          auditor_passed=(
-              self.last_audit_verdict in ("PASS", "WARN")
-              and not self._deliverables_dirty
-          ),
-          telemetry=self.telemetry,
-          checker_exists=bool(self.checker_state.get("exists")
-                              and not self.checker_state.get("format_only")),
-          checker_passed=bool(self.checker_state.get("passed")),
-          written_files=self.wrote_files,
-      )
-      if workflow_note:
-        self.messages[-1]["content"] += f"\n{workflow_note}"
-      if checkpoint.CHECKPOINT and self.workflow.enabled and self.workflow.current_step != self._ckpt_step:
-        self._ckpt_step = self.workflow.current_step
-        await checkpoint.save(self, self._ckpt_step)  # development only (HARNESS_CHECKPOINT=1)
       self.current_phase = self.guardrails.infer_phase(
           self.turn_count,
           self.wrote_files,
           missing_now,
           expected,
-          self.qa_reviewed,
-          self.scripts_audited,
+          False,
+          False,
           self.verification_passes,
       )
 
@@ -1040,9 +934,7 @@ class Agent:
             "turn_end",
             turn=self.turn_count,
             phase=self.current_phase,
-            workflow_step=(
-                self.workflow.current_step if self.workflow.enabled else "direct"
-            ),
+            workflow_step="direct",
             tools=[c["name"] for c in reply.calls.values()],
             wrote_this_turn=self._wrote_this_turn,
             wrote_count=len(self.wrote_files),
@@ -1096,9 +988,7 @@ class Agent:
           "turn_end",
           turn=self.turn_count,
           phase=self.current_phase,
-          workflow_step=(
-              self.workflow.current_step if self.workflow.enabled else "direct"
-          ),
+          workflow_step="direct",
           tools=[c["name"] for c in reply.calls.values()],
           wrote_this_turn=self._wrote_this_turn,
           wrote_count=len(self.wrote_files),
@@ -1166,8 +1056,6 @@ class Agent:
       # rebuild replaced a 2.6 kB register and 1.4 kB design basis with 100- and 27-byte stubs.
       if expected and not await self.missing_deliverables():
         warn = await self.keeper.after_check(self, expected, True)
-        if not warn:
-          await checkpoint.save_package(self, "nochk")  # development only (HARNESS_CHECKPOINT=1)
         return warn
       return ""
     await self.telemetry.emit(
@@ -1177,8 +1065,6 @@ class Agent:
         f"checker: {'PASS' if res.get('passed') else 'FAIL'} exit={res.get('exit_code')}"
         f" fails={len(res.get('fails') or [])}")
     warn = await self.keeper.after_check(self, expected, bool(res.get("passed")))
-    if res.get("passed") and not warn:
-      await checkpoint.save_package(self, "pass")  # development only (HARNESS_CHECKPOINT=1)
     cov = ""
     if self.coverage.due(res, bool((prev or {}).get("passed"))):
       cov = await self.coverage.run(self, res)  # T-060
@@ -1260,8 +1146,7 @@ class Agent:
     """Names the open problem that justifies more turns, or "" when the work is complete.
 
     More turns cost tokens, and cost counts in the competition (score-against-cost frontier),
-    so the budget grows only for a missing deliverable, a failing checker, or the latest
-    audit's critical/major findings (that last one once, so the fix can be re-audited).
+    so the budget grows only for a missing deliverable or a failing checker.
     """
     missing = await self.missing_deliverables()
     if missing:
@@ -1274,10 +1159,6 @@ class Agent:
               else f"`{checker_mod.CHECKER_NAME}` still fails")
       return (f"{what} ({len(fails)} problem(s)"
               + (f"; first: {str(fails[0])[:160]}" if fails else "") + ").")
-    if self.last_audit_serious > 0 and self.audit_extensions < 1:
-      self.audit_extensions += 1
-      return (f"The latest independent audit found {self.last_audit_serious} critical/major"
-              " problem(s) that are not yet confirmed fixed.")
     return ""
 
   async def binding_board(self, missing_now: list[str]) -> str:
@@ -1739,47 +1620,24 @@ class Agent:
           "write_docx": self.write_docx,
           "write_file": self.write_file,
           "edit_file": self.edit_file,
-          "parallel_workers": self.parallel_workers,
           "vault_search": self.vault.vault_search,
           "clause_search": self.clause_search,
           "vault_tag": self.vault.vault_tag,
           "load_skill": self.load_skill,
-          "run_auditor": self.run_auditor,
       }.get(name)
-      if not handler or (name == "parallel_workers" and not PARALLEL_WORKERS):
+      if not handler:
         return f"error: there is no tool named {name}"
 
-      limit = (
-          45_000
-          if name == "parallel_workers"
-          else (30_000 if name == "run_auditor" else TOOL_RESULT_CHARS)
-      )
-      self._last_subagent_files = 0
       raw_out = await handler(**args)
       self._spill_seq += 1
       out = await spill_or_clip(
           self.session,
           raw_out,
-          limit,
+          TOOL_RESULT_CHARS,
           self.turn_count,
           name,
           self._spill_seq,
       )
-      if (
-          name == "parallel_workers"
-          and not out.startswith("error:")
-          and self._last_subagent_files > 0
-          and self._parallel_progress_credits < 4
-          and (
-              not self.workflow.enabled
-              or self.workflow.parallel_batches_in_step == 0
-          )
-      ):
-        self._parallel_progress_credits += 1
-        self._wrote_this_turn = True
-        self.turns_since_write = 0
-        self.gate_read_only = False
-        self.recent_actions.clear()
       if name == "bash":
         self.last_bash_output = out[:3000]
       if (
@@ -1796,7 +1654,6 @@ class Agent:
           self.wrote_files.add(written_path)
           if name == "write_file" and not args.get("append"):
             self._written_sizes[written_path] = len(str(args.get("content") or ""))
-          self.workers_called_since_action = False
           self.verified_since_last_write = False
           if is_scratch_extract_file(written_path):
             self.scratch_scripts_written += 1
@@ -1814,7 +1671,7 @@ class Agent:
                   "\n[NOTE: extract/inspect scripts after the first two do not count as"
                   " progress. The full text of every document is already in"
                   " /tmp/_ple_vault/fulltext/ (clause_search); spend the turns on"
-                  " your build scripts (the build_commands in CONTRACT.json).]"
+                  " your build script.]"
               )
           else:
             self._wrote_this_turn = True
@@ -1829,11 +1686,9 @@ class Agent:
               if written_path in expected_list or any(
                   e.endswith("/") and written_path.startswith(e) for e in expected_list):
                 self._deliverables_dirty = True
-                self.last_audit_verdict = ""
                 self._last_deliv_action_ok = True
               else:
                 self._deliverables_dirty = True
-                self.last_audit_verdict = ""
                 self._scripts_newer_than_deliv = True
                 if name == "write_file" and not bool(args.get("append", False)):
                   digest = hashlib.sha1(
@@ -1854,12 +1709,10 @@ class Agent:
             r"(?:python\d*\s+\S+\.py|\bzip\b|/output/|/submission/|build_|solver\.py|>|\bcp\b|\bmv\b)",
             cmd_str,
         ):
-          self.workers_called_since_action = False
           self._last_written_hashes = {
               k: (h, True) for k, (h, _) in self._last_written_hashes.items()
           }
           self._deliverables_dirty = True
-          self.last_audit_verdict = ""
           self._scripts_newer_than_deliv = False
           self._last_deliv_action_ok = True
       return out
@@ -1874,44 +1727,9 @@ class Agent:
     ) as exc:
       return f"error: {type(exc).__name__}: {exc}"
 
-  async def parallel_workers(self, tasks: Any) -> str:
-    """Delegates concurrent specialist work to `SubagentRunner`."""
-    return await self.subagents.run_parallel_workers(self, tasks)
-
   async def load_skill(self, name: str = "") -> str:
-    """Loads an on-demand step or deliverable-format engineering skill."""
+    """Loads an on-demand deliverable-format engineering skill."""
     return load_skill(name)
-
-  async def run_auditor(
-      self, auditors: Any = None, focus: str = ""
-  ) -> str:
-    """Runs independent tool-using auditors against current deliverables."""
-    if self._scripts_newer_than_deliv and self.expected_deliverables():
-      return (
-          "error: Python script(s) were edited after deliverables were last"
-          " generated. Execute your updated solver/deliverable script(s) via"
-          " `bash` first so deliverables on disk are up-to-date before"
-          " running auditors."
-      )
-    if self.audit_rounds >= AUDITOR_MAX_ROUNDS:
-      return (
-          f"Auditor round budget reached ({self.audit_rounds}/{AUDITOR_MAX_ROUNDS})."
-          " Inspect `/tmp/_ple_vault/AUDIT_REPORT.md`, verify your deliverables"
-          " directly via `bash`, and finish."
-      )
-    aud_list = auditors if isinstance(auditors, list) else None
-    res = await auditor.run_independent_audit(
-        self,
-        auditor_names=aud_list,
-        focus=str(focus or ""),
-        trigger="manual",
-    )
-    expected = self.expected_deliverables()
-    if expected:
-      self._last_audited_deliv_fp = await auditor.deliverables_fingerprint(
-          self.session, expected
-      )
-    return res["formatted_feedback"]
 
   def path(self, path: str) -> str:
     """Resolves `path` relative to `self.project_dir` if not absolute."""
@@ -2348,9 +2166,6 @@ class Agent:
       ledger_sections += f"\n\nPersisted CONFLICTS.md:\n{conflicts_snip}"
     if audit_snip:
       ledger_sections += f"\n\nPersisted AUDIT_REPORT.md:\n{audit_snip}"
-    wf_snip = await self.workflow.compaction_snippet(self.session)
-    if wf_snip:
-      ledger_sections += f"\n\n{wf_snip}"
     state_block = (
         "Harness state (preserved across compaction):\n"
         f"- Project working directory: {self.project_dir}\n"
@@ -2443,7 +2258,6 @@ async def solve(session: taskbridge.Session) -> str:
     except Exception as exc:  # pylint: disable=broad-except
       await agent.session.log(f"keeper: exit check failed: {exc!r}"[:300])
     await agent.package_safety_net("exit")
-    await checkpoint.save_package(agent, "final")  # development only (HARNESS_CHECKPOINT=1)
   if agent.restored_turn:
     answer = (answer or "").rstrip() + (
         f"\n\n(The deliverables on disk are the version that passed the deliverable checks at"

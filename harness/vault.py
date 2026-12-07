@@ -1588,8 +1588,7 @@ class VaultManager:
         " checks via `vault_tag` (persisted across compaction).\n"
         "- All .docx/.pdf/.dxf text is already in `/tmp/_ple_vault/docs/*.md`."
         " Do NOT write single-file `extract_*.py` scripts; use `vault_search`"
-        " or spawn ONE `parallel_workers` batch to parse raw Excel/CSV tables"
-        " concurrently into `/tmp/_ple_sub/`, consolidate `inputs.json`, then"
+        " or inspect raw Excel/CSV tables directly in bash, consolidate `inputs.json`, then"
         " run the solver -> `results.json` -> build steps (CONTRACT.json `build_commands`)."
     )
     return "\n\n".join(parts), pkgs, missing_pkgs, task_md_brief

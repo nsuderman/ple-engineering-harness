@@ -1,4 +1,4 @@
-"""Declarative tool registry, scoped toolsets, path sandboxing, spillover, and AST checks."""
+"""Declarative tool registry, spillover, and Python syntax/AST checks."""
 
 from __future__ import annotations
 
@@ -10,13 +10,7 @@ from typing import Any
 
 import taskbridge
 
-from harness.config import (
-    SUBAGENT_MAX_TURNS,
-    TOOL_RESULT_CHARS,
-    TOOL_SPILL_CHARS,
-    WORKER_CAP_TOKENS,
-    WORKER_DEFAULT_TOKENS,
-)
+from harness.config import TOOL_RESULT_CHARS, TOOL_SPILL_CHARS
 
 COMMON_MODULE_NAMES = frozenset({
     "json",
@@ -155,81 +149,6 @@ TOOLS = [
         replace_all={"type": "boolean"},
     ),
     tool(
-        "parallel_workers",
-        "Run 2 to 4 independent tool-using specialist engineering sub-agents in"
-        " parallel (or 1-shot text workers when use_tools=false) across Ingest"
-        " (`extractor`), Solving/Optimization (`analyst`/`optimizer`), and"
-        " Deliverable Building (`engineer`). Each sub-agent gets `bash`,"
-        " `read_file`, `write_file`, `edit_file`, `vault_search`, and"
-        " `load_skill` inside its own isolated `/tmp/_ple_sub/` scratch"
-        " directory so concurrent workers can parse raw data, build/test"
-        " solver modules & design sweeps, or build & validate DXF/XLSX/CSV"
-        " deliverables without colliding. Writes outside scratch are blocked.",
-        ["tasks"],
-        tasks={
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "name": {
-                        "type": "string",
-                        "description": "Short label for this sub-task.",
-                    },
-                    "prompt": {
-                        "type": "string",
-                        "description": "Exact self-contained sub-task instructions.",
-                    },
-                    "role": {
-                        "type": "string",
-                        "enum": ["extractor", "analyst", "engineer", "optimizer"],
-                        "description": "Optional specialist preset.",
-                    },
-                    "files": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": (
-                            "Optional container file paths (e.g."
-                            " /tmp/_ple_audit/*.txt or task files) to supply as"
-                            " read-only context."
-                        ),
-                    },
-                    "max_tokens": {
-                        "type": "integer",
-                        "description": (
-                            "Optional max output tokens per worker call"
-                            f" (default {WORKER_DEFAULT_TOKENS}, max {WORKER_CAP_TOKENS})."
-                        ),
-                    },
-                    "use_tools": {
-                        "type": "boolean",
-                        "description": (
-                            "Default true: run as a multi-turn tool-using"
-                            " sub-agent (`bash`, `read_file`, `write_file`,"
-                            " `edit_file`, `vault_search`). Set false for a"
-                            " fast 1-shot text-only worker."
-                        ),
-                    },
-                    "no_think": {
-                        "type": "boolean",
-                        "description": (
-                            "Optional override to disable reasoning/thinking"
-                            " tokens for faster extraction turns."
-                        ),
-                    },
-                    "max_turns": {
-                        "type": "integer",
-                        "description": (
-                            "Optional max tool turns for this sub-agent"
-                            f" (1..{SUBAGENT_MAX_TURNS}, default"
-                            f" {SUBAGENT_MAX_TURNS})."
-                        ),
-                    },
-                },
-                "required": ["name", "prompt"],
-            },
-        },
-    ),
-    tool(
         "vault_search",
         "Search the Obsidian-style Project Vault (/tmp/_ple_vault/) by #tags,"
         " status (active/superseded/conflicted/verified), wikilink connections,"
@@ -363,71 +282,18 @@ TOOLS = [
     ),
     tool(
         "load_skill",
-        "Load an on-demand workflow step or deliverable-format engineering"
-        " skill checklist (`01_contract`, `02_draft_package`,"
-        " `02_draft_document`, `03_refine_calc`, `03_refine_document`,"
-        " `04_audit_and_fix`, `fmt_dxf_ezdxf`, `fmt_excel_openpyxl`,"
-        " `fmt_csv_md_zip`).",
+        "Load an on-demand deliverable-format engineering skill checklist"
+        " (`fmt_dxf_ezdxf`, `fmt_excel_openpyxl`, `fmt_csv_md_zip`,"
+        " `fmt_ifc_ifcopenshell`).",
         ["name"],
         name={
             "type": "string",
             "description": (
-                "Skill name to load (e.g. 'fmt_dxf_ezdxf', '03_refine_calc')."
-            ),
-        },
-    ),
-    tool(
-        "run_auditor",
-        "Launch independent tool-using engineering auditor sub-agents"
-        " (spec_and_schema, physics_and_math, optional code_and_repro) in"
-        " isolated /tmp/_ple_audit/ workspaces to verify deliverables against"
-        " /tmp/_ple_vault/TASK_SPEC.md, CONFLICTS.md, and physical conservation"
-        " laws, writing /tmp/_ple_vault/AUDIT_REPORT.md (#audit/pass or"
-        " #audit/fail).",
-        [],
-        auditors={
-            "type": "array",
-            "items": {
-                "type": "string",
-                "enum": ["spec_and_schema", "physics_and_math", "code_and_repro"],
-            },
-            "description": (
-                "Optional subset of auditors to run (default:"
-                " ['spec_and_schema', 'physics_and_math'])."
-            ),
-        },
-        focus={
-            "type": "string",
-            "description": (
-                "Optional focus guidance or specific checks for the auditors."
+                "Skill name to load (e.g. 'fmt_dxf_ezdxf', 'fmt_ifc_ifcopenshell')."
             ),
         },
     ),
 ]
-
-SUBAGENT_ALLOWED_TOOLS = frozenset({
-    "bash",
-    "read_file",
-    "write_file",
-    "edit_file",
-    "vault_search",
-    "clause_search",
-    "load_skill",
-})
-SUBAGENT_TOOLS = [
-    t for t in TOOLS if t["function"]["name"] in SUBAGENT_ALLOWED_TOOLS
-]
-AUDITOR_ALLOWED_TOOLS = frozenset(
-    {"bash", "read_file", "write_file", "vault_search", "clause_search"}
-)
-AUDITOR_TOOLS = [
-    t for t in TOOLS if t["function"]["name"] in AUDITOR_ALLOWED_TOOLS
-]
-TOOLSETS = {
-    "architect": TOOLS,
-    "specialist": SUBAGENT_TOOLS,
-    "auditor": AUDITOR_TOOLS,
-}
 MCP_TOOLS = [
     tool(
         "mcp_find",
@@ -503,34 +369,6 @@ def clip(text: str, limit: int = TOOL_RESULT_CHARS) -> str:
       f"{text[:head]}\n[... {len(text) - limit} characters cut"
       f" ...]\n{text[-(limit - head):]}"
   )
-
-
-def _contained_path(base_dir: str, raw_path: str) -> str | None:
-  """Resolves `raw_path` strictly inside `base_dir`, or returns `None`."""
-  if not isinstance(raw_path, str):
-    return None
-  cleaned = raw_path.strip()
-  if not cleaned:
-    return None
-  base = posixpath.normpath(base_dir)
-  target = (
-      posixpath.normpath(cleaned)
-      if cleaned.startswith("/")
-      else posixpath.normpath(posixpath.join(base, cleaned))
-  )
-  if not target.startswith(base + "/"):
-    return None
-  return target
-
-
-def subagent_path(scratch_dir: str, raw_path: str) -> str | None:
-  """Resolves a write/edit path strictly inside `scratch_dir`, or `None`."""
-  return _contained_path(scratch_dir, raw_path)
-
-
-def auditor_path(audit_dir: str, raw_path: str) -> str | None:
-  """Resolves an auditor write path strictly inside `audit_dir`, or `None`."""
-  return _contained_path(audit_dir, raw_path)
 
 
 async def spill_or_clip(

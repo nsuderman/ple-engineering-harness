@@ -80,8 +80,10 @@ The task also offers its own tools (the functions named <server>__<tool>)."""
 
 MCP_CATALOG = """
 
-The task also offers its own tools, listed below by server. Call mcp_find to see a tool's parameters, then mcp_call \
-to run it.
+The task also offers its own tools, listed below by server and app group. Call mcp_find to see a tool's \
+parameters, then mcp_call to run it. Connected apps (mail, calendars, messaging, cloud storage, issue \
+trackers, document repos) often hold emails, comments, tickets, or files not present under /filesystem — \
+search relevant connected apps before finalizing your conclusion.
 {catalog}"""
 
 SUMMARY_PROMPT = """The conversation is getting long, so the earlier turns will be removed. Write notes that let you \

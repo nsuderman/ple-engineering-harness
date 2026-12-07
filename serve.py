@@ -139,6 +139,29 @@ _IMAGE_ERROR_RE = re.compile(
 
 CUT_REASONING_KEEP = 4000  # chars of a cut-off reasoning carried into the retry turn
 THIN_FINAL_MIN_CHARS = 1200  # minimum non-trivial final summary length before one expansion prompt
+_GENERIC_MCP_SERVERS = frozenset({"apps", "default", "mcp", "tools"})
+_LOCAL_MCP_GROUPS = frozenset({
+    "filesystem", "file", "files", "pdf", "pdfs", "word", "docx",
+    "excel", "xlsx", "powerpoint", "pptx", "bash", "shell", "python", "code",
+})
+_MCP_READ_TOOL_RE = re.compile(
+    r"(?:^|_)(?:list|search|get|read|find|fetch|inbox|messages|events|files|"
+    r"projects|issues|work_packages|documents|channels|notes)(?:_|$)",
+    re.I,
+)
+
+
+def _mcp_app_group(tool_name: str, server_name: str) -> str:
+  """Extracts the connected-app family name from an MCP tool and server name."""
+  srv = (server_name or "").strip().lower()
+  if srv and srv not in _GENERIC_MCP_SERVERS:
+    return srv
+  suffix = tool_name.split("__", 1)[1] if "__" in tool_name else tool_name
+  if "_mcp_" in suffix:
+    grp = suffix.split("_mcp_", 1)[0]
+  else:
+    grp = suffix.split("_", 1)[0]
+  return (grp or srv or "mcp").strip().lower()
 
 
 def cut_reasoning_note(reasoning: str, keep: int = CUT_REASONING_KEEP) -> str:
@@ -225,6 +248,8 @@ class Agent:
     self._seen_docs: set[str] = set()
     self._viewed_pdfs: set[str] = set()
     self._unread_docs_refused: bool = False
+    self._seen_mcp_apps: set[str] = set()
+    self._unread_apps_refused: bool = False
     self.lean_build_nudged_at: int = 0
     # Time-based run length (see config: HARD_MAX_TURNS / TURN_EXTENSION).
     self.turn_budget: int = STOP_BACKSTOP_TURNS if PROGRESS_STOP else MAX_TURNS
@@ -691,6 +716,16 @@ class Agent:
                 total=len(self._doc_catalog),
             )
             self.messages.append({"role": "user", "content": unread_msg})
+            continue
+          apps_msg = self.unread_apps_refusal(left)
+          if apps_msg:
+            nudges = 0
+            await self.telemetry.emit(
+                "finish_gate_unread_apps",
+                turn=self.turn_count,
+                seen=len(self._seen_mcp_apps),
+            )
+            self.messages.append({"role": "user", "content": apps_msg})
             continue
           thin_msg = self.thin_final_refusal(text, left)
           if thin_msg:
@@ -1370,6 +1405,42 @@ class Agent:
     )
     return "\n".join(parts)
 
+  def unread_apps_refusal(self, left: float | None) -> str:
+    """Asks once before finish if connected app families with read tools were never checked."""
+    if getattr(self, "_unread_apps_refused", False) or getattr(self, "_trivial_task", False):
+      return ""
+    mcp = getattr(self, "mcp", None)
+    if not mcp:
+      return ""
+    if left is not None and left <= getattr(self, "finish_margin", 180) + 180:
+      return ""
+    live_groups: dict[str, list[str]] = {}
+    for tname, (server, _) in mcp.items():
+      grp = _mcp_app_group(tname, getattr(server, "name", ""))
+      if grp in _LOCAL_MCP_GROUPS:
+        continue
+      if _MCP_READ_TOOL_RE.search(tname):
+        live_groups.setdefault(grp, []).append(tname)
+    seen = getattr(self, "_seen_mcp_apps", set())
+    unchecked = [g for g in sorted(live_groups) if g not in seen]
+    if not unchecked:
+      return ""
+    self._unread_apps_refused = True
+    lines = [
+        "[UNCHECKED CONNECTED APPS — Before finishing, verify whether any unchecked"
+        " live connected apps hold emails, messages, comments, tickets, or files not"
+        " listed under /filesystem:"
+    ]
+    for grp in unchecked:
+      samples = ", ".join(live_groups[grp][:3])
+      lines.append(f"- `{grp}` (e.g. {samples})")
+    lines.append(
+        "Use `mcp_find` and `mcp_call` to search any relevant unchecked apps;"
+        " update your deliverables and re-run checks if new facts apply, or finish"
+        " cleanly if none do.]"
+    )
+    return "\n".join(lines)
+
   def thin_final_refusal(self, text: str, left: float | None) -> str:
     """Asks once for a fuller engineering summary if a non-trivial finish reply is too brief."""
     if self._trivial_task or self._thin_final_refused:
@@ -1484,12 +1555,13 @@ class Agent:
       self.tools += functions
       return MCP_DIRECT
     self.tools += MCP_TOOLS
-    servers: dict[str, list[str]] = {}
+    groups: dict[tuple[str, str], list[str]] = {}
     for name, (server, _) in self.mcp.items():
-      servers.setdefault(server.name, []).append(name)
+      groups.setdefault((server.name, _mcp_app_group(name, server.name)), []).append(name)
     return MCP_CATALOG.format(
         catalog="\n".join(
-            f"{s}: {', '.join(names)}" for s, names in servers.items()
+            f"{s} / {grp} ({len(names)} tools): {', '.join(names)}"
+            for (s, grp), names in sorted(groups.items())
         )
     )
 
@@ -1567,6 +1639,8 @@ class Agent:
           return f"error: no tool named {name!r}; use mcp_find"
       if name in self.mcp:
         server, t = self.mcp[name]
+        if hasattr(self, "_seen_mcp_apps"):
+          self._seen_mcp_apps.add(_mcp_app_group(name, getattr(server, "name", "")))
         self._spill_seq += 1
         found: list[dict[str, str]] = []
         text = await server.call(t["name"], args, images=found)

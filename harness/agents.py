@@ -58,7 +58,7 @@ WORKFLOW_LEAN = """How to work:
 1. Read the task statement and the documents it names (`clause_search`, the full text); note every deliverable, its \
 format and path, and the hard limits.
 2. Early, write `<project_dir>/check_deliverables.py`: it checks the schema the task specifies (file names, archive \
-members, sheets, columns, layers, sections, minimum rows) and every hard requirement the task states that can be \
+members, sheets, columns, layers, sections, minimum rows, JSON keys and value types — dict vs. list vs. scalar) and every hard requirement the task states that can be \
 measured from the deliverables (gates, limits, clearances, coverage, counts; the task's own thresholds; read the \
 written files back, e.g. geometry as a viewer computes it, not values your builder also stored), and exits \
 non-zero with one FAIL line per problem. Extend it as you learn the requirements; keep it under a minute.

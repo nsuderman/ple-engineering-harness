@@ -109,6 +109,28 @@ def dxf_part(t):
         elif in_ent and code == "1" and len(texts) < 30: texts.append(val[:60])
     return (f"entities {dict(ents.most_common(12))}; layers {dict(layers.most_common(20))}"
             + (f"\n  texts: {' | '.join(texts)}" if texts else ""))
+def _json_shape(v, d=0):
+    if v is None: return "null"
+    if isinstance(v, bool): return "bool"
+    if isinstance(v, int): return "int"
+    if isinstance(v, float): return "float"
+    if isinstance(v, str): return "str"
+    if isinstance(v, list):
+        return "list[0]" if not v else f"list[{len(v)}] of {_json_shape(v[0], d + 1)}"
+    if isinstance(v, dict):
+        if d >= 3: return f"dict[{len(v)} keys]"
+        items = list(v.items())[:25]
+        inner = ", ".join(f"{k}: {_json_shape(val, d + 1)}" for k, val in items)
+        if len(v) > 25: inner += f", ... (+{len(v) - 25} more)"
+        return "dict{" + inner + "}"
+    return type(v).__name__
+def json_part(raw):
+    t = raw.decode("utf-8", "replace")
+    try:
+        schema = _json_shape(json.loads(t))
+    except Exception:
+        return text_part(t)
+    return "JSON schema: " + clip(schema, 1200) + "\n" + text_part(t)
 def part(name, raw):
     n = name.lower()
     try:
@@ -116,7 +138,9 @@ def part(name, raw):
             t = raw.decode("utf-8", "replace"); ls = [l for l in t.splitlines() if l.strip()]
             body = "\n".join(ls[1:7]) + (f"\n ...\n last: {ls[-1][:300]}" if len(ls) > 8 else "")
             return f"{max(0, len(ls) - 1)} data rows; header: {ls[0][:400] if ls else '(empty)'}\n{clip(body, 1500)}"
-        if n.endswith((".md", ".txt", ".json", ".yaml", ".yml", ".html", ".tex", ".xml", ".inp")):
+        if n.endswith(".json"):
+            return json_part(raw)
+        if n.endswith((".md", ".txt", ".yaml", ".yml", ".html", ".tex", ".xml", ".inp")):
             return text_part(raw.decode("utf-8", "replace"))
         if n.endswith(".docx"):
             x = zipfile.ZipFile(io.BytesIO(raw)).read("word/document.xml").decode("utf-8", "replace")
@@ -523,7 +547,8 @@ List each hard requirement the task states that the script does not test, or tes
 limit than the task states: numeric limits, clearances, heights, separations, setbacks, spacings,
 counts, capacities, coverage rules, pass/fail gates, optimization or selection objectives (e.g.
 minimum total cost/weight/energy or maximum savings/efficiency across feasible alternatives), required
-fields or members, verification benchmarks or worked examples in the criteria (checking the solver
+fields or members, exact JSON key names, nesting, and value types (object/dict vs. array/list vs. scalar,
+including per-item/per-case mappings), verification benchmarks or worked examples in the criteria (checking the solver
 against the benchmark first), global equilibrium or conservation balances (reactions vs. applied loads,
 mass/energy/capacity vs. demand) tested across EVERY stated scenario or load case rather than only one,
 cross-deliverable numerical agreement (that quantities reported across multiple deliverable files agree

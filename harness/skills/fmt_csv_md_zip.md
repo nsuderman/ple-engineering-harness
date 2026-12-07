@@ -14,3 +14,5 @@ Use this checklist whenever `/tmp/_ple_vault/CONTRACT.json` or `TASK_SPEC.md` re
    - Build atomically with `zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED)` including ONLY valid, non-empty required members at the exact internal archive paths specified in `TASK_SPEC.md`.
    - Exclude hidden/marker/junk files (never include `.keep`, `.DS_Store`, `__pycache__`, or 0-byte placeholders).
    - Re-open with `zipfile.ZipFile(zip_path, "r")`, print `[(i.filename, i.file_size) for i in zf.infolist()]`, and assert every required member is present with `file_size > 0` and distinct hashes for distinct subsystems.
+4. **JSON Records (`.json`):**
+   - Check exact key names, nesting depth, and value types (`isinstance(..., dict)` vs `list` vs scalar `int`/`float`/`str`/`bool`) against `CONTRACT.json` / `TASK_SPEC.md` so a scalar value never replaces a keyed per-item mapping (or vice versa).

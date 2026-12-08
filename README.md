@@ -5,7 +5,7 @@
 ## Submission Metadata
 - **Declared Model (`submission.yaml`):** `google-cloud/gemini-4-neon` (`HARNESS_EFFORT: "high"`, `COMPACT_AT_TOKENS: "120000"`)
 - **GitHub Repository:** `https://github.com/nsuderman/ple-engineering-harness`
-- **40-Char Commit SHA (`git rev-parse HEAD`):** `7e1b729c35ae3b91f1681b85fac92b2c543ab3ff`
+- **40-Char Commit SHA (`git rev-parse HEAD`):** `f35f6be72d8ed1a49ac7da39e1b65e351ae0dcf8`
 - **Media Gallery Images:** `cover_kaggle.png` · `fig1_architecture_kaggle.png` · `fig2_pareto_kaggle.png` · `fig3_breakdown_kaggle.png`
 
 ---
@@ -78,7 +78,7 @@ Trimming older tool outputs mid-run looks helpful on paper, but editing earlier 
 
 ![Figure 2: Cost-Score Pareto Frontier](figures/fig2_pareto_kaggle.png)
 
-![Figure 3: 29-Task Score Breakdown](figures/fig3_breakdown_kaggle.png)
+![Figure 3: The Harness Effect — Published Ranges, Ablation Jumps, and Domain Gains](figures/fig3_breakdown_kaggle.png)
 
 | System / Baseline | Model | Tasks Scored | Mean Score | Cost / Task | Notes |
 |---|---|---|---|---|---|

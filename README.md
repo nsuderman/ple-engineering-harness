@@ -1,4 +1,4 @@
-# Catching Mistakes Before Finish: A Simple, Fast Agent Harness for Physical Engineering
+# Built Like an Engineering Office: A Lean, Self-Verifying Harness for Physical Engineering
 
 ![Cover](figures/cover_kaggle.png)
 

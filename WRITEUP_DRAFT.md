@@ -1,4 +1,4 @@
-# Catching Mistakes Before Finish: A Simple, Fast Agent Harness for Physical Engineering
+# Built Like an Engineering Office: A Lean, Self-Verifying Harness for Physical Engineering
 
 ## Submission Metadata
 - **Declared Model (`submission.yaml`):** `google-cloud/gemini-4-neon` (`HARNESS_EFFORT: "high"`, `COMPACT_AT_TOKENS: "120000"`)

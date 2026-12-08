@@ -112,3 +112,19 @@ Targeted cross-family checks also verified open-weight **Qwen 4 FP8** (Alibaba, 
   uv run python -m kit check ../ple-harness --env-file local.env
   uv run python eval/run.py ../ple-harness --env-file local.env
   ```
+
+### Citation
+```bibtex
+@misc{han2026ple,
+  title         = {{PLE}: Physical-Engineering's Last Exam},
+  author        = {Rujun Han and Yufan Zhuang and Arijit Ray and Han Yu and
+                   Zhongying CuiZhu and George Lee and Yifei Ming and Binz Roy and
+                   Varun Sakalkar and Vishy Tirumalashetty and Burak Gokturk and
+                   Tomas Pfister and Chen-Yu Lee},
+  year          = {2026},
+  eprint        = {2610.30537},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.AI},
+  url           = {https://arxiv.org/abs/2610.30537}
+}
+```

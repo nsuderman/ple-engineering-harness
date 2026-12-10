@@ -209,6 +209,7 @@ class Agent:
     self.turn_count: int = 0
     self.verification_passes: int = 0
     self.loop_breaks: int = 0
+    self.timeout_breaks: int = 0
     self.think_caps_in_step: int = 0
     self.light_think_until: int = 0
     self._light_step: str = ""
@@ -605,6 +606,44 @@ class Agent:
             turns_since_write=self.turns_since_write,
         )
         return await self.finish("Time is almost up.")
+      except openai.APITimeoutError as exc:
+        self.timeout_breaks += 1
+        await self.note_think_cap("timeout")
+        await self.session.log(
+            f"timeout: model call timed out after retries"
+            f" (break #{self.timeout_breaks}): {str(exc)[:200]}"
+        )
+        if self.timeout_breaks >= 3:
+          await self.telemetry.emit(
+              "stop",
+              reason="timeout_loop",
+              turn=self.turn_count,
+              phase=self.current_phase,
+              wrote_count=len(self.wrote_files),
+              turns_since_write=self.turns_since_write,
+          )
+          return await self.finish(
+              "Repeated model call timeouts; summarizing current deliverables."
+          )
+        if self.messages and self.messages[-1]["role"] == "user":
+          self.messages.append({
+              "role": "assistant",
+              "content": "Switching to a concise tool call after timeout.",
+          })
+        self.messages.append({
+            "role": "user",
+            "content": (
+                "Your previous model call timed out before completing (often"
+                " caused by outputting an oversized tool argument such as raw"
+                " base64 or a huge monolithic script in one turn). Do NOT"
+                " output raw base64 or huge blobs in tool arguments — for MCP"
+                " file uploads/attachments pass \"@file_base64:/path/to/file\""
+                " (or \"@file_text:/path/to/file\") and the harness will read"
+                " and encode the file for you, or split large writes into"
+                " smaller steps. Make one concise tool call now."
+            ),
+        })
+        continue
 
       if reply.finish == "repetition_loop":
         self.loop_breaks += 1
@@ -1695,6 +1734,23 @@ class Agent:
 
   # --- Tool execution & context compaction ---
 
+  async def _hydrate_mcp_args(self, obj: Any) -> Any:
+    """Replaces '@file_base64:<path>' and '@file_text:<path>' strings with file contents."""
+    if isinstance(obj, dict):
+      return {k: await self._hydrate_mcp_args(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+      return [await self._hydrate_mcp_args(v) for v in obj]
+    if isinstance(obj, str):
+      if obj.startswith("@file_base64:"):
+        raw_path = obj[len("@file_base64:"):].strip()
+        data = await self.session.read_file(self.path(raw_path))
+        return base64.b64encode(data).decode("ascii")
+      if obj.startswith("@file_text:"):
+        raw_path = obj[len("@file_text:"):].strip()
+        data = await self.session.read_file(self.path(raw_path))
+        return data.decode("utf-8", "replace")
+    return obj
+
   async def run_tool(
       self, name: str, args: dict[str, Any], missing_now: list[str] | None = None
   ) -> str:
@@ -1712,7 +1768,8 @@ class Agent:
           self._seen_mcp_apps.add(_mcp_app_group(name, getattr(server, "name", "")))
         self._spill_seq += 1
         found: list[dict[str, str]] = []
-        text = await server.call(t["name"], args, images=found)
+        call_args = await self._hydrate_mcp_args(args)
+        text = await server.call(t["name"], call_args, images=found)
         self.app_actions.record(self.turn_count, t["name"], args, text)
         if not str(text or "").lstrip().lower().startswith(("error:", "mcp error")):
           if review_mod.is_app_action(t["name"]):

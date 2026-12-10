@@ -100,7 +100,7 @@ def _summarize_audit_messages(
 def create_client() -> openai.AsyncOpenAI:
   """Instantiates the shared OpenAI-compatible async streaming client."""
   timeout: Any = (
-      openai.Timeout(900.0, read=240.0, connect=30.0)
+      openai.Timeout(900.0, read=420.0, connect=30.0)
       if hasattr(openai, "Timeout") else 900
   )
   return openai.AsyncOpenAI(
@@ -988,8 +988,10 @@ class LLMRuntime:
     waits = iter(RETRY_WAITS)
     tries = 0
     cf_tries = 0
+    timeout_tries = 0
     while True:
       cur_msgs = messages_fn() if messages_fn else messages
+      call_no_think = bool(no_think or timeout_tries >= 1)
       try:
         reply = await self.stream_main(
             session,
@@ -1000,7 +1002,7 @@ class LLMRuntime:
             head,
             audit_caller=audit_caller,
             audit_turn=audit_turn,
-            no_think=no_think,
+            no_think=call_no_think,
         )
         if reply.finish is None:
           raise StreamCut("the stream ended without a finish reason")
@@ -1037,6 +1039,14 @@ class LLMRuntime:
         else:
           raise
       except (openai.APIError, StreamCut) as exc:
+        if isinstance(exc, openai.APITimeoutError):
+          timeout_tries += 1
+          if timeout_tries >= 3:
+            await session.log(
+                f"model call timed out {timeout_tries} consecutive times"
+                f" ({str(exc)[:200]}); aborting turn retry"
+            )
+            raise
         failure = exc
       # After the schedule, keep retrying at its longest wait while time remains (an outage or
       # rate limit can outlast four minutes); with no deadline, give up after 10 tries.

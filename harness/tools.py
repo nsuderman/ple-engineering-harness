@@ -310,7 +310,16 @@ MCP_TOOLS = [
         "Run one of the task's own tools.",
         ["tool", "arguments"],
         tool={"type": "string", "description": "The tool's name as listed."},
-        arguments={"type": "object"},
+        arguments={
+            "type": "object",
+            "description": (
+                "Tool arguments object. For file uploads/attachments taking"
+                " base64 or large file text, NEVER paste raw base64 — pass"
+                " \"@file_base64:/path/to/file\" (or \"@file_text:/path/to/file\")"
+                " as the string value and the harness will read and encode the"
+                " file automatically."
+            ),
+        },
     ),
 ]
 

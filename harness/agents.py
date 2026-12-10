@@ -94,14 +94,14 @@ as-built record and your solver/deliverable model inside `check_deliverables.py`
 
 MCP_DIRECT = """
 
-The task also offers its own tools (the functions named <server>__<tool>)."""
+The task also offers its own tools (the functions named <server>__<tool>). For any MCP file upload/attachment argument taking base64 or large file content, NEVER transcribe raw base64 in your reply — pass "@file_base64:/path/to/file" (or "@file_text:/path/to/file") and the harness will read and encode the exact bytes automatically."""
 
 MCP_CATALOG = """
 
 The task also offers its own tools, listed below by server and app group. Call mcp_find to see a tool's \
 parameters, then mcp_call to run it. Connected apps (mail, calendars, messaging, cloud storage, issue \
 trackers, document repos) often hold emails, comments, tickets, or files not present under /filesystem — \
-search relevant connected apps before finalizing your conclusion.
+search relevant connected apps before finalizing your conclusion. For any MCP file upload/attachment argument taking base64 or large file content, NEVER transcribe raw base64 in your reply — pass "@file_base64:/path/to/file" (or "@file_text:/path/to/file") and the harness will read and encode the exact bytes automatically.
 {catalog}"""
 
 SUMMARY_PROMPT = """The conversation is getting long, so the earlier turns will be removed. Write notes that let you \

@@ -260,13 +260,20 @@ def register_problems(name, raw):
             segs = [s.strip() for s in val.split(";") if s.strip()]
             if len(segs) < 2:
                 continue
+            num_segs = sum(1 for s in segs if any(c.isdigit() for c in s))
             unit = str(row[ucol]).strip() if ucol < len(row) else ""
             unit_compound = ";" in unit and len([u for u in unit.split(";") if u.strip()]) >= 2
-            code_or_num = sum(1 for s in segs if any(c.isdigit() for c in s) or len(s) <= 32) >= 2
-            if unit_compound or code_or_num:
+            qual_unit = unit.lower() in ("", "n/a", "na", "none", "text", "-")
+            lead_nums = sum(1 for s in segs if re.match(r"^[+-]?(?:\d+\.?\d*|\.\d+)(?:\s|$|%)", s))
+            flagged = unit_compound or lead_nums >= 2 or (not qual_unit and (num_segs >= 2 or sum(1 for s in segs if len(s) <= 32) >= 2))
+            if flagged:
                 bad.append(val[:60])
         if len(bad) >= 3:
-            return [f"register table has {len(bad)} rows packing multiple values into one '{vhdr}' cell (e.g. {bad[0]!r}); split compound clauses into separate atomic rows with one requirement, one scalar value, and one unit per row"]
+            return [
+                f"register table has {len(bad)} rows packing multiple values into one '{vhdr}' cell (e.g. {bad[0]!r});"
+                " split compound clauses into separate atomic rows with one requirement, one scalar value, and one unit per row"
+                " (if a row-count cap applies, prioritize governing hard limits over administrative notes)"
+            ]
     return []
 NO_IFC = "__NO_IFCOPENSHELL__"  # this Python cannot check IFC: the harness checks the file on its side
 def ifc_problems(path):
@@ -372,8 +379,9 @@ def ifc_geometry_problems(f):
                 t_settings = ifcopenshell.geom.settings()
                 it = ifcopenshell.geom.iterator(t_settings, f, 2)
                 elems = []
+                t_geom = time.time()
                 if it.initialize():
-                    while True:
+                    while len(elems) < GEOM_MAX_PRODUCTS and time.time() - t_geom < GEOM_BUDGET_SEC:
                         sh = it.get()
                         el = f.by_id(sh.id)
                         if el is not None and not (el.is_a("IfcSpace") or el.is_a("IfcOpeningElement")):
@@ -397,8 +405,12 @@ def ifc_geometry_problems(f):
                         out.append(f"{len(pairs)} colliding IFC product pairs (3D mesh BVH, e.g. "
                                    + ", ".join(pairs[:3])
                                    + "); separate or trim overlapping solids with >=2 mm positive clearance so meshes do not penetrate")
+                    _MEP_CONN = ("IfcFlowFitting", "IfcFlowController", "IfcFlowTerminal", "IfcFlowMovingDevice")
                     flow_elems = [e for e in elems if e.is_a("IfcFlowSegment")]
-                    other_elems = [e for e in elems if not e.is_a("IfcFlowSegment")]
+                    other_elems = [
+                        e for e in elems
+                        if not e.is_a("IfcFlowSegment") and not any(e.is_a(tp) for tp in _MEP_CONN)
+                    ]
                     if flow_elems and other_elems:
                         res_t = tree.clash_collision_many(flow_elems, other_elems, allow_touching=True)
                         seen_t, pairs_t = set(), []

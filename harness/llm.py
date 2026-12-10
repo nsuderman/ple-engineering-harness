@@ -14,6 +14,16 @@ import types
 
 import openai
 
+_STREAM_TRANSPORT_LIST: list[type[BaseException]] = [ConnectionError, OSError]
+for _http_mod_name in ("httpx", "httpx2"):
+  try:
+    _http_mod = __import__(_http_mod_name)
+    if isinstance(getattr(_http_mod, "HTTPError", None), type):
+      _STREAM_TRANSPORT_LIST.append(_http_mod.HTTPError)
+  except ImportError:
+    pass
+_STREAM_TRANSPORT_ERRORS = tuple(_STREAM_TRANSPORT_LIST)
+
 from harness import config
 from harness.config import (
     BAD_REQUEST,
@@ -48,6 +58,7 @@ CHANNEL_BLOCK_RE = re.compile(
 _CONTENT_FILTER_RE = re.compile(
     r"content_filter|content[ _]management[ _]policy|jailbreak", re.I
 )
+_HOSTED_NO_CHAT_TEMPLATE = ("gemini", "claude", "gpt-4", "gpt-5", "gpt-6", "grok", "o1", "o3", "o4")
 LLM_AUDIT_PATH = "/tmp/_ple_vault/llm_audit.jsonl"
 
 
@@ -88,11 +99,15 @@ def _summarize_audit_messages(
 
 def create_client() -> openai.AsyncOpenAI:
   """Instantiates the shared OpenAI-compatible async streaming client."""
+  timeout: Any = (
+      openai.Timeout(900.0, read=240.0, connect=30.0)
+      if hasattr(openai, "Timeout") else 900
+  )
   return openai.AsyncOpenAI(
       base_url=os.environ.get("MODEL_BASE_URL"),
       api_key=os.environ.get("MODEL_API_KEY") or "none",
       max_retries=0,
-      timeout=900,
+      timeout=timeout,
   )
 
 
@@ -590,7 +605,9 @@ class LLMRuntime:
     self.temperature = dict(TEMPERATURE_OPT)
     self.frequency_penalty = dict(FREQ_PENALTY_OPT)
     self.responses = MODEL.lower().startswith(RESPONSES_MODELS)
-    self.allow_chat_template_kwargs = True
+    self.allow_chat_template_kwargs = not any(
+        m in MODEL.lower() for m in _HOSTED_NO_CHAT_TEMPLATE
+    )
     self._last_main_used_no_think = False
     # Set by the main loop after a turn spent its whole reasoning cap: low effort, half the cap.
     self.light_think = False
@@ -679,9 +696,10 @@ class LLMRuntime:
       max_reasoning_chars: int = 0,
   ) -> None:
     """Streams Chat Completions chunks into `reply` with loop detection."""
-    stream = await self.client.chat.completions.create(**kwargs)
+    stream = None
     last_chk = 0
     try:
+      stream = await self.client.chat.completions.create(**kwargs)
       async for chunk in stream:
         reply.usage = chunk.usage or reply.usage
         if not chunk.choices:
@@ -729,9 +747,14 @@ class LLMRuntime:
               with contextlib.suppress(Exception):
                 await stream.close()
             break
+    except openai.APIError:
+      raise
+    except _STREAM_TRANSPORT_ERRORS as exc:
+      raise StreamCut(f"{type(exc).__name__}: {exc}") from exc
     finally:
-      with contextlib.suppress(Exception):
-        await stream.close()
+      if stream is not None:
+        with contextlib.suppress(Exception):
+          await stream.close()
 
   async def _consume_responses_stream(
       self,
@@ -761,8 +784,9 @@ class LLMRuntime:
       kwargs["tool_choice"] = tool_choice
     if reasoning_effort:
       kwargs["reasoning"] = {"effort": reasoning_effort}
-    stream = await self.client.responses.create(**kwargs)
+    stream = None
     try:
+      stream = await self.client.responses.create(**kwargs)
       async for event in stream:
         kind = getattr(event, "type", "")
         if kind == "response.output_text.delta":
@@ -797,9 +821,14 @@ class LLMRuntime:
             reply.finish = "tool_calls" if reply.calls else "stop"
           else:
             reply.finish = reason if reason == "content_filter" else "length"
+    except openai.APIError:
+      raise
+    except _STREAM_TRANSPORT_ERRORS as exc:
+      raise StreamCut(f"{type(exc).__name__}: {exc}") from exc
     finally:
-      with contextlib.suppress(Exception):
-        await stream.close()
+      if stream is not None:
+        with contextlib.suppress(Exception):
+          await stream.close()
 
   async def stream_main(
       self,
@@ -816,6 +845,7 @@ class LLMRuntime:
     """Streams one main-agent completion up to `reserve` seconds before deadline."""
     left = session.time_left()
     self.max_output = self.output_limit()
+    call_max_output = min(self.max_output, 16384) if no_think else self.max_output
     use_no_think = bool(no_think and self.allow_chat_template_kwargs)
     self._last_main_used_no_think = use_no_think
     light = bool(self.light_think or no_think) and not use_no_think
@@ -834,7 +864,7 @@ class LLMRuntime:
             messages,
             tools,
             tool_choice,
-            self.max_output,
+            call_max_output,
             reasoning_effort=(
                 None if use_no_think else effort.get("reasoning_effort")
             ),
@@ -850,7 +880,7 @@ class LLMRuntime:
           "stream_options": {"include_usage": True},
           **self.temperature,
           **self.frequency_penalty,
-          self.token_limit: self.max_output,
+          self.token_limit: call_max_output,
       }
       if use_no_think:
         kwargs["extra_body"] = {
@@ -886,6 +916,20 @@ class LLMRuntime:
           error="CutOff",
       )
       raise CutOff() from None
+    except StreamCut as exc:
+      await self._log_audit(
+          session,
+          caller=audit_caller,
+          turn=audit_turn,
+          messages=messages,
+          reply=reply,
+          elapsed_s=time.monotonic() - t0,
+          tool_choice=tool_choice,
+          tools_count=len(tools),
+          no_think=use_no_think,
+          error=f"StreamCut: {exc}",
+      )
+      raise
     except openai.APIError as exc:
       said = {
           "message": getattr(exc, "message", None) or str(exc),
@@ -938,16 +982,18 @@ class LLMRuntime:
       audit_caller: str = "architect",
       audit_turn: int = 0,
       no_think: bool = False,
+      messages_fn: Any = None,
   ) -> Reply:
     """Streams one main-agent completion with retries and auto-remedy."""
     waits = iter(RETRY_WAITS)
     tries = 0
     cf_tries = 0
     while True:
+      cur_msgs = messages_fn() if messages_fn else messages
       try:
         reply = await self.stream_main(
             session,
-            messages,
+            cur_msgs,
             tools,
             tool_choice,
             reserve,
@@ -1028,8 +1074,23 @@ class LLMRuntime:
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_prompt},
     ]
-    for attempt in range(3):
+
+    def _param_snapshot() -> tuple[Any, ...]:
+      return (
+          self.allow_chat_template_kwargs,
+          self.token_limit,
+          tuple(sorted(self.effort.items())),
+          self.responses,
+          self.output_ceiling,
+          tuple(sorted(self.temperature.items())),
+          tuple(sorted(self.frequency_penalty.items())),
+      )
+
+    param_retries = 0
+    transient_tries = 0
+    for _ in range(6):
       cap = min(max_tokens, self.output_limit())
+      pre_state = _param_snapshot()
       reply = Reply()
       t0 = time.monotonic()
       try:
@@ -1132,9 +1193,13 @@ class LLMRuntime:
           ):
             async with self._param_lock:
               self.allow_chat_template_kwargs = False
-            continue
+            if param_retries < 3:
+              param_retries += 1
+              continue
           if remedy_fn and await remedy_fn(err_str):
-            continue
+            if param_retries < 3:
+              param_retries += 1
+              continue
           async with self._param_lock:
             fixed = bool(
                 self.use_responses(err_str)
@@ -1145,20 +1210,23 @@ class LLMRuntime:
                 or self.drop_chat_template_kwargs(err_str)
                 or self.shrink_output(err_str)
             )
-          if fixed:
+          if (fixed or _param_snapshot() != pre_state) and param_retries < 3:
+            param_retries += 1
             continue
           if _CONTENT_FILTER_RE.search(err_str):
-            wait = 5 if attempt == 0 else 15
+            wait = 5 if transient_tries == 0 else 15
             left_now = session.time_left()
-            if attempt < 2 and (left_now is None or left_now > finish_margin + wait + 15):
+            if transient_tries < 2 and (left_now is None or left_now > finish_margin + wait + 15):
+              transient_tries += 1
               await asyncio.sleep(wait)
               continue
         if isinstance(exc, openai.APIStatusError) and (
             exc.status_code in (408, 409, 429) or exc.status_code >= 500
         ):
-          wait = 5 if attempt == 0 else 15
+          wait = 5 if transient_tries == 0 else 15
           left_now = session.time_left()
-          if attempt < 2 and (left_now is None or left_now > finish_margin + wait + 15):
+          if transient_tries < 2 and (left_now is None or left_now > finish_margin + wait + 15):
+            transient_tries += 1
             await asyncio.sleep(wait)
             continue
         await session.log(
@@ -1178,9 +1246,10 @@ class LLMRuntime:
             no_think=no_think,
             error=f"{type(exc).__name__}: {exc}",
         )
-        wait = 5 if attempt == 0 else 15
+        wait = 5 if transient_tries == 0 else 15
         left_now = session.time_left()
-        if attempt < 2 and (left_now is None or left_now > finish_margin + wait + 15):
+        if transient_tries < 2 and (left_now is None or left_now > finish_margin + wait + 15):
+          transient_tries += 1
           await asyncio.sleep(wait)
           continue
         await session.log(

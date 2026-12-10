@@ -1,6 +1,6 @@
 # Format Micro-Skill: CAD DXF Drawings (`ezdxf`)
 
-Use this checklist whenever `/tmp/_ple_vault/CONTRACT.json` or `TASK_SPEC.md` requires `.dxf` deliverables:
+Use this checklist whenever `/tmp/_ple_vault/TASK_SPEC.md` requires `.dxf` deliverables:
 
 1. **Safe Layer & Drawing APIs (`ezdxf`):**
    - Create drawing: `doc = ezdxf.new("R2010")`.
@@ -21,6 +21,6 @@ Use this checklist whenever `/tmp/_ple_vault/CONTRACT.json` or `TASK_SPEC.md` re
    ```python
    check = ezdxf.readfile(dxf_path)
    layers = {layer.dxf.name for layer in check.layers}
-   texts = [e.dxf.text for e in check.modelspace() if e.dxftype() in ("TEXT", "MTEXT")]
+   texts = [e.plain_text() if e.dxftype() == "MTEXT" else e.dxf.text for e in check.modelspace() if e.dxftype() in ("TEXT", "MTEXT")]
    ```
    Confirm every required layer, required row prefix/tag, entity count, and distinct values across sibling DXFs BEFORE returning.

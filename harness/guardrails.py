@@ -92,7 +92,8 @@ _VAULT_LEDGER_PATHS = frozenset({
     "/tmp/_ple_vault/AUDIT_REPORT.md",
 })
 _GATE_ALLOW_BASH_RE = re.compile(
-    r"(?:\bpython\d*\s+(?:\S*/)?\w+\.py\b|\bzip\b|\bunzip\b|\bmkdir\b|\bcp\b|\bmv\b|>\s*\S+)",
+    r"(?:\bpython\d*\s+(?:-[uBEsS]+\s+)*(?:\S*/)?[\w.-]+\.py\b|"
+    r"\b(?:zip|unzip|mkdir|cp|mv|libreoffice|soffice|pdflatex|pandoc)\b|>\s*\S+)",
     re.I,
 )
 

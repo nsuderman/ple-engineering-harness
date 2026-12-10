@@ -190,14 +190,26 @@ for path in paths:
                     if m.file_size == 0:
                         defects.append(f"{path} -> {m.filename}: 0 bytes (empty placeholder — exclude hidden/empty files such as .keep from archives)")
                         continue
+                    if m.file_size > 50_000_000:
+                        summary.append(f"{path} -> {m.filename} ({m.file_size}B, skipped >50MB)")
+                        continue
                     with zf.open(m, "r") as mf:
-                        raw = mf.read(5_000_000)
+                        raw = mf.read(50_000_001)
+                    if len(raw) > 50_000_000:
+                        summary.append(f"{path} -> {m.filename} (>{50_000_000}B, skipped >50MB)")
+                        continue
                     check_bytes(f"{path} -> {m.filename}", raw, direct_text_ok=False)
         except Exception as e:
             defects.append(f"{path}: invalid zip ({e})")
     else:
+        if sz > 50_000_000:
+            summary.append(f"{path} ({sz}B, skipped >50MB)")
+            continue
         with open(path, "rb") as f:
-            raw = f.read(5_000_000)
+            raw = f.read(50_000_001)
+        if len(raw) > 50_000_000:
+            summary.append(f"{path} (>{50_000_000}B, skipped >50MB)")
+            continue
         check_bytes(path, raw, direct_text_ok=True)
 
 for fp, labels in xlsx_fingerprints.items():
@@ -401,10 +413,11 @@ async def run_pre_finish_review(
     ):
       agent._checker_missing_rejected = True
       agent.verification_passes += 1
+      chk_path = agent.checker_file() if hasattr(agent, "checker_file") else "check_deliverables.py"
       return (
           False,
-          "SUBMISSION REJECTED — there is no check_deliverables.py in the project"
-          " directory. Write it from the deliverable schema in the task (file names,"
+          f"SUBMISSION REJECTED — there is no {chk_path}. Write it from the"
+          " deliverable schema in the task (file names,"
           " members, sheets, columns, layers, row tags, sections; one FAIL line per"
           " problem, exit 1 on failure), run it, fix what it finds, then finish.",
       )
@@ -439,6 +452,7 @@ async def run_pre_finish_review(
   if (
       final_text
       and agent.verification_passes == 0
+      and (expected or agent.wrote_files)
       and (not agent.wrote_files or not agent.verified_since_last_write)
   ):
     agent.verification_passes += 1

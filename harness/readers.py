@@ -29,16 +29,37 @@ def _strip_html(s):
     return "\n".join(" ".join(l.split()) for l in s.splitlines() if l.strip())
 
 
-def _eml_text(path, limit):
-    with open(path, "rb") as f:
-        msg = _email.message_from_binary_file(f, policy=_epol.default)
+def _part_text(part):
+    try:
+        c = part.get_content()
+        if isinstance(c, bytes):
+            return c.decode(part.get_content_charset() or "utf-8", "replace")
+        return str(c or "")
+    except Exception:
+        raw = part.get_payload(decode=True) or b""
+        return raw.decode(part.get_content_charset() or "utf-8", "replace")
+
+
+def _extract_email_msg(msg, depth=0):
     out = []
-    for h in ("From", "To", "Cc", "Date", "Subject"):
+    for h in ("From", "To", "Cc", "Bcc", "Reply-To", "Date", "Subject"):
         if msg.get(h):
             out.append(f"{h}: {msg.get(h)}")
-    body, attach = None, []
-    for part in msg.walk():
+    plain_body, html_body, attach, forwarded = "", "", [], []
+    stack = [msg]
+    while stack:
+        part = stack.pop()
+        if part is not msg and part.get_content_type() == "message/rfc822":
+            payload = part.get_payload()
+            sub_msgs = payload if isinstance(payload, list) else ([payload] if payload else [])
+            for sm in sub_msgs[:3]:
+                if hasattr(sm, "is_multipart") and depth < 2:
+                    forwarded.append(_extract_email_msg(sm, depth + 1))
+            continue
         if part.is_multipart():
+            children = part.get_payload()
+            if isinstance(children, list):
+                stack.extend(reversed(children))
             continue
         name = part.get_filename()
         ctype = part.get_content_type()
@@ -46,16 +67,28 @@ def _eml_text(path, limit):
             size = len(part.get_payload(decode=True) or b"")
             attach.append(f"{name or '(unnamed)'} ({ctype}, {size} bytes)")
             continue
-        if ctype == "text/plain" and body is None:
-            body = part.get_content()
-        elif ctype == "text/html" and body is None:
-            body = _strip_html(part.get_content())
+        if ctype == "text/plain" and not plain_body.strip():
+            plain_body = _part_text(part)
+        elif ctype == "text/html" and not html_body.strip():
+            html_body = _strip_html(_part_text(part))
+    body = plain_body if plain_body.strip() else html_body
     out.append("")
-    out.append((body or "").strip())
+    out.append(body.strip())
     if attach:
         out.append("")
         out.append("Attachments: " + "; ".join(attach))
-    return "\n".join(out)[:limit]
+    for fwd in forwarded:
+        if fwd.strip():
+            out.append("")
+            out.append("--- Forwarded Message ---")
+            out.append(fwd.strip())
+    return "\n".join(out)
+
+
+def _eml_text(path, limit):
+    with open(path, "rb") as f:
+        msg = _email.message_from_binary_file(f, policy=_epol.default)
+    return _extract_email_msg(msg)[:limit]
 
 
 def _ics_text(path, limit):
@@ -99,7 +132,7 @@ def _pptx_text(path, limit):
             note = f"ppt/notesSlides/notesSlide{_slide_no(n)}.xml"
             if note in names:
                 nroot = _ET.fromstring(z.read(note))
-                ntext = [" ".join(t.text or "" for t in p.iter(A + "t")) for p in nroot.iter(A + "p")]
+                ntext = ["".join(t.text or "" for t in p.iter(A + "t")) for p in nroot.iter(A + "p")]
                 ntext = [t for t in ntext if t.strip() and not t.strip().isdigit()]
                 if ntext:
                     out.append("Notes: " + " ".join(ntext))
@@ -175,7 +208,7 @@ def _num(v):
 
 def _mtext_clean(s):
     s = s.replace("\\P", "\n").replace("\\~", " ")
-    s = _re.sub(r"\\[ACcFfHhQTWpL-][^;\\{}]*;?", "", s)
+    s = _re.sub(r"\\[ACcFfHhQTWp][^;\\{}]*;?", "", s)
     s = _re.sub(r"\\[LlOoKk]", "", s)
     s = s.replace("{", "").replace("}", "")
     return s.replace("%%c", "Ø").replace("%%C", "Ø").replace("%%d", "°").replace("%%D", "°") \
@@ -190,7 +223,7 @@ def _dxf_text(path, limit):
     if head.startswith(b"AutoCAD Binary DXF"):
         return "[Binary DXF: not readable as text; convert it or parse it with a DXF library]"
     with open(path, "r", encoding="utf-8", errors="replace") as f:
-        lines = f.read(80_000_000).splitlines()
+        lines = f.read(80_000_000).lstrip("\ufeff").splitlines()
     pairs = [(lines[i].strip(), lines[i + 1].rstrip()) for i in range(0, len(lines) - 1, 2)]
     header, layers, ents = {}, [], []
     section, var, cur, block = None, None, None, None
@@ -247,11 +280,12 @@ def _dxf_text(path, limit):
     units = (header.get("$INSUNITS") or ["?"])[0]
     xs, ys = [], []
     for e in model:  # extents from the geometry: the header's are often stale or unset
+        allow_secondary = e["type"] not in ("TEXT", "MTEXT")
         for k, v in e["g"]:
             try:
-                if k in ("10", "11"):
+                if k == "10" or (allow_secondary and k == "11"):
                     xs.append(float(v))
-                elif k in ("20", "21"):
+                elif k == "20" or (allow_secondary and k == "21"):
                     ys.append(float(v))
             except ValueError:
                 pass
@@ -323,7 +357,7 @@ def _dxf_text(path, limit):
         elif t == "LWPOLYLINE":
             xs = [v for k, v in e["g"] if k == "10"]
             ys = [v for k, v in e["g"] if k == "20"]
-            closed = int(first(e, "70", "0") or 0) & 1
+            closed = int(float(first(e, "70", "0") or 0)) & 1
             line = f"LWPOLYLINE {lay}{' closed' if closed else ''} " + " ".join(
                 f"({_num(x)}, {_num(y)})" for x, y in zip(xs[:60], ys[:60])) + (" ..." if len(xs) > 60 else "")
         elif t in ("POINT", "SOLID", "HATCH", "SPLINE", "ELLIPSE", "POLYLINE"):

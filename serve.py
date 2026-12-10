@@ -45,6 +45,7 @@ from harness.keeper import Keeper
 from harness.stop_rule import ProgressStop
 from harness import review as review_mod
 from harness import reqsweep
+from harness import verifier as verifier_mod
 from harness.agents import (
     MCP_CATALOG,
     MCP_DIRECT,
@@ -239,6 +240,7 @@ class Agent:
     self.keeper = Keeper()
     self.coverage = review_mod.CheckCoverage()  # Verifies model-written checker covers hard requirements
     self.regcov = reqsweep.RegisterCoverage()   # Tracks register coverage against normative requirements
+    self.forensic_verifier = verifier_mod.ForensicVerifier()  # Bounded once-per-run tool-using verification before finish
     self.restored_turn: int = 0
     self._exit_restored: bool = False
     self.clean_workspace: bool = False
@@ -250,6 +252,7 @@ class Agent:
     self._unread_docs_refused: bool = False
     self._seen_mcp_apps: set[str] = set()
     self._unread_apps_refused: bool = False
+    self._low_time_warned: bool = False
     self.lean_build_nudged_at: int = 0
     # Time-based run length (see config: HARD_MAX_TURNS / TURN_EXTENSION).
     self.turn_budget: int = STOP_BACKSTOP_TURNS if PROGRESS_STOP else MAX_TURNS
@@ -472,6 +475,19 @@ class Agent:
       initial_user += reqsweep.intro_line(rq_res)
       if not rq_res.get("count"):
         self.regcov.available = False
+      if (not self._trivial_task
+          and reqsweep.wants_register(self.session.instruction or "", self.expected_deliverables())):
+        try:
+          pr_res = await reqsweep.extract_project_requirements(
+              self.session, self.llm, self.session.instruction or "", self.expected_deliverables()
+          )
+        except Exception:  # pylint: disable=broad-except
+          pr_res = {}
+        if pr_res.get("ok"):
+          await self.telemetry.emit(
+              "req_extract", chars=pr_res.get("chars", 0), docs=pr_res.get("docs", 0)
+          )
+          initial_user += reqsweep.project_req_intro_line(pr_res)
     else:
       self.regcov.available = False
     for fmt_skill in detect_formats(f"{self.session.instruction or ''}\n"
@@ -690,15 +706,6 @@ class Agent:
                 self.still_missing, self.turn_count).replace(
                     "[STILL MISSING", "[FINISH REFUSED — STILL MISSING", 1)})
             continue
-          if REQ_REVIEW and not self._trivial_task and not await self.missing_deliverables():
-            exp_now = self.expected_deliverables()
-            fp_now = await deliverables.deliverables_fingerprint(self.session, exp_now)
-            review_msg = await self.reviewer.finish_gate(self, exp_now, fp_now)
-            if review_msg:
-              nudges = 0
-              self.done_rule.reset()  # the finish review found gaps: not done after all
-              self.messages.append({"role": "user", "content": review_msg})
-              continue
           accepted, feedback = await deliverables.run_pre_finish_review(
               self, text, left
           )
@@ -727,6 +734,21 @@ class Agent:
             )
             self.messages.append({"role": "user", "content": apps_msg})
             continue
+          if REQ_REVIEW and not self._trivial_task and not await self.missing_deliverables():
+            exp_now = self.expected_deliverables()
+            fp_now = await deliverables.deliverables_fingerprint(self.session, exp_now)
+            fv_msg = await self.forensic_verifier.finish_gate(self, exp_now, fp_now, left)
+            if fv_msg:
+              nudges = 0
+              self.done_rule.reset()  # independent verifier found source-backed defects: fix before finishing
+              self.messages.append({"role": "user", "content": fv_msg})
+              continue
+            review_msg = await self.reviewer.finish_gate(self, exp_now, fp_now)
+            if review_msg:
+              nudges = 0
+              self.done_rule.reset()  # the finish review found gaps: not done after all
+              self.messages.append({"role": "user", "content": review_msg})
+              continue
           thin_msg = self.thin_final_refusal(text, left)
           if thin_msg:
             nudges = 0
@@ -803,6 +825,17 @@ class Agent:
         if left is not None:
           budget += f" | {int(left // 60)} min left"
       self.messages[-1]["content"] += f"\n[{budget}]"
+      if (
+          PROGRESS_STOP
+          and left is not None
+          and left < self.finish_margin + 300
+          and not self._low_time_warned
+      ):
+        self._low_time_warned = True
+        self.messages[-1]["content"] += (
+            "\n[TIME LOW — ~5 min remaining: finalize your build scripts, run"
+            " your deliverable checker, verify outputs on disk, and finish cleanly.]"
+        )
       missing_now = await self.missing_deliverables()
       expected = self.expected_deliverables()
       if self.build_lock and not missing_now:
@@ -894,6 +927,18 @@ class Agent:
           if "SAVE YOUR CALCULATIONS" in msg:
             await self.telemetry.emit("inline_nudge", turn=self.turn_count,
                                       inline=self.stopper.inline_since_build)
+          if (
+              "[TOKENS —" in msg
+              and REQ_REVIEW
+              and not self._trivial_task
+              and not missing_now
+              and not self.forensic_verifier.ran
+          ):
+            fp_now = await deliverables.deliverables_fingerprint(self.session, expected)
+            fv_msg = await self.forensic_verifier.finish_gate(self, expected, fp_now, left)
+            if fv_msg:
+              self.done_rule.reset()
+              msg += "\n\n" + fv_msg
           # Append as a standalone user message so the model reliably sees the directive.
           self.messages.append({"role": "user", "content": msg})
         elif action:
@@ -1434,9 +1479,14 @@ class Agent:
     for grp in unchecked:
       samples = ", ".join(live_groups[grp][:3])
       lines.append(f"- `{grp}` (e.g. {samples})")
+    has_mcp_find = any(t.get("function", {}).get("name") == "mcp_find" for t in getattr(self, "tools", ()))
     lines.append(
-        "Use `mcp_find` and `mcp_call` to search any relevant unchecked apps;"
-        " update your deliverables and re-run checks if new facts apply, or finish"
+        (
+            "Use `mcp_find` and `mcp_call` to search any relevant unchecked apps;"
+            if has_mcp_find
+            else "Call the relevant unchecked app tools directly;"
+        )
+        + " update your deliverables and re-run checks if new facts apply, or finish"
         " cleanly if none do.]"
     )
     return "\n".join(lines)
@@ -1508,7 +1558,23 @@ class Agent:
           audit_turn=self.turn_count,
           no_think=True,
       )
-      text = visible(reply.text) or visible(reply.reasoning)[:2500]
+      text = visible(reply.text)
+      if not text and reply.calls:
+        reply = await self.llm.complete(
+            self.session,
+            self.messages,
+            self.tools,
+            tool_choice="none",
+            reserve=reserve,
+            head="",
+            remedy_fn=self.remedy,
+            estimate_fn=self.estimate_prompt_tokens,
+            audit_caller="architect_finish",
+            audit_turn=self.turn_count,
+            no_think=True,
+        )
+        text = visible(reply.text)
+      text = text or visible(reply.reasoning)[:2500]
     except (CutOff, openai.OpenAIError, OutOfTime):
       text = ""
     return await self.closing_message(text)
@@ -1618,7 +1684,10 @@ class Agent:
     """Estimates prompt token count at four JSON characters per token."""
     return (
         sum(
-            len(json.dumps({k: v for k, v in m.items() if k != "output_items"}))
+            len(json.dumps({
+                k: v for k, v in m.items()
+                if k not in ("output_items", "reasoning_content")
+            }))
             for m in self.messages
         )
         // 4
@@ -1646,10 +1715,10 @@ class Agent:
         text = await server.call(t["name"], args, images=found)
         self.app_actions.record(self.turn_count, t["name"], args, text)
         if not str(text or "").lstrip().lower().startswith(("error:", "mcp error")):
-          self.turns_since_write = 0
-          self.gate_read_only = False
-          self.recent_actions.clear()
           if review_mod.is_app_action(t["name"]):
+            self.turns_since_write = 0
+            self.gate_read_only = False
+            self.recent_actions.clear()
             self._wrote_this_turn = True
         text += self.queue_app_images(name, found)
         return await spill_or_clip(
@@ -1813,11 +1882,15 @@ class Agent:
 
   def path(self, path: str) -> str:
     """Resolves `path` relative to `self.project_dir` if not absolute."""
-    return (
+    raw = (
         path
         if path.startswith("/")
         else posixpath.join(self.project_dir, path)
     )
+    norm = posixpath.normpath(raw)
+    if path.endswith("/") and not norm.endswith("/"):
+      norm += "/"
+    return norm
 
   async def bash(self, command: str, timeout_sec: int = 120) -> str:
     """Executes `command` with bash in the task container."""
@@ -1840,18 +1913,16 @@ class Agent:
     )
 
   async def note_think_cap(self, finish: str) -> None:
-    """After a turn ends in its reasoning cap or a loop, think lighter for a while (in this step)."""
+    """After a turn ends in its reasoning cap or a loop, think lighter for `LIGHT_THINK_TURNS`."""
     self.think_caps_in_step += 1
-    whole_step = self.think_caps_in_step >= 2
-    self.light_think_until = (
-        10**9 if whole_step else self.turn_count + 1 + LIGHT_THINK_TURNS)
+    self.light_think_until = self.turn_count + 1 + LIGHT_THINK_TURNS
     await self.session.log(
         f"think: {finish} #{self.think_caps_in_step} in step {self._light_step or '-'};"
-        " lighter thinking " + ("for the rest of the step" if whole_step
-                                else f"through turn {self.light_think_until}"))
+        f" lighter thinking through turn {self.light_think_until}"
+    )
     await self.telemetry.emit(
         "think_mode", turn=self.turn_count, finish=finish, caps_in_step=self.think_caps_in_step,
-        light_until=None if whole_step else self.light_think_until, step=self._light_step)
+        light_until=self.light_think_until, step=self._light_step)
 
   async def complete_main(self, head: str, no_think: bool = False) -> Any:
     """Runs one main-loop model call; queued images attach to this call only.
@@ -1859,16 +1930,21 @@ class Agent:
     If the endpoint rejects the pictures (a text-only model, an unsupported format), image
     input is switched off for the rest of the run and the call is retried without them.
     """
-    msgs = self.messages
-    if self.pending_images:
-      msgs = self.messages + [images.user_message(self.pending_images)]
+    queued_imgs = list(self.pending_images)
+    msgs = self.messages + [images.user_message(queued_imgs)] if queued_imgs else self.messages
+    msgs_fn = (
+        (lambda: self.messages + [images.user_message(queued_imgs)])
+        if queued_imgs
+        else (lambda: self.messages)
+    )
     kwargs = dict(tool_choice="auto", reserve=self.finish_margin, head=head,
                   remedy_fn=self.remedy, estimate_fn=self.estimate_prompt_tokens,
-                  audit_caller="architect", audit_turn=self.turn_count, no_think=no_think)
+                  audit_caller="architect", audit_turn=self.turn_count, no_think=no_think,
+                  messages_fn=msgs_fn)
     try:
       reply = await self.llm.complete(self.session, msgs, self.tools, **kwargs)
     except (openai.BadRequestError, StreamBadRequest) as exc:
-      if msgs is self.messages or not _IMAGE_ERROR_RE.search(str(exc)):
+      if not queued_imgs or not _IMAGE_ERROR_RE.search(str(exc)):
         raise
       await self.session.log(f"images: the model rejected pictures ({str(exc)[:200]});"
                              " image input is off for the rest of the run")
@@ -1879,6 +1955,7 @@ class Agent:
         self.messages[-1]["content"] += (
             "\n[The model endpoint rejected the picture, so image input is off. Read the"
             " file's text, metadata or data with bash instead.]")
+      kwargs["messages_fn"] = lambda: self.messages
       reply = await self.llm.complete(self.session, self.messages, self.tools, **kwargs)
     self.pending_images = []
     return reply
@@ -2272,7 +2349,7 @@ class Agent:
             ),
         }]
     )
-    self.messages = (
+    self.messages[:] = (
         self.messages[:2]
         + [{"role": "assistant", "content": state_block}]
         + bridge

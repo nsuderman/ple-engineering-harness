@@ -46,10 +46,21 @@ def collect(src, zip_path):
       out.append((os.path.relpath(path, src), path))
   return out
 
+def _looks_like_project_root(d):
+  if os.path.basename(os.path.abspath(d)).lower() in ("output", "submission", "deliverables", "out"):
+    return False
+  try:
+    entries = {e.lower() for e in os.listdir(d) if os.path.isdir(os.path.join(d, e))}
+  except OSError:
+    return False
+  return bool(entries & {"input", "docs", "library", "reference", "drawings", "standards"})
+
 def pick_source(zip_path):
   out_dir = os.path.dirname(zip_path)
   stem = os.path.splitext(os.path.basename(zip_path))[0]
-  for cand in (os.path.join(out_dir, stem), os.path.join(out_dir, "submission"), out_dir):
+  for idx, cand in enumerate((os.path.join(out_dir, stem), os.path.join(out_dir, "submission"), out_dir)):
+    if idx == 2 and _looks_like_project_root(cand):
+      continue
     if os.path.isdir(cand):
       files = collect(cand, zip_path)
       if files:
@@ -73,12 +84,16 @@ for zip_path in targets:
   res["source_files"] = len(files)
   exists = os.path.isfile(zip_path) and not os.path.islink(zip_path)
   members = read_members(zip_path) if exists and os.path.getsize(zip_path) > 0 else None
+  pkg_files = files
   if members:
     rel = {r for r, _ in files}
+    member_set = set(members)
+    member_files = [(r, p) for r, p in files if r in member_set]
     zip_mtime = os.path.getmtime(zip_path)
-    newest = max((os.path.getmtime(p) for _, p in files), default=0.0)
-    if src and set(members) <= rel and newest > zip_mtime + 2:
+    newest = max((os.path.getmtime(p) for _, p in member_files), default=0.0)
+    if src and member_set <= rel and member_files and newest > zip_mtime + 2:
       res["action"] = "rebuild_stale"
+      pkg_files = member_files
     else:
       res["action"] = "keep"
       res["members"] = len(members)
@@ -87,7 +102,7 @@ for zip_path in targets:
   else:
     res["action"] = "nothing_to_package"
   if res["action"].startswith(("build", "rebuild")):
-    total = sum(os.path.getsize(p) for _, p in files)
+    total = sum(os.path.getsize(p) for _, p in pkg_files)
     if total > MAX_TOTAL:
       res["action"] = "skipped_too_large"
       res["bytes"] = total
@@ -96,10 +111,10 @@ for zip_path in targets:
       try:
         os.makedirs(os.path.dirname(zip_path), exist_ok=True)
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
-          for r, p in files:
+          for r, p in pkg_files:
             zf.write(p, r)
         os.replace(tmp, zip_path)
-        res["members"] = len(files)
+        res["members"] = len(pkg_files)
         res["bytes"] = os.path.getsize(zip_path)
       except Exception as exc:
         res["action"] = "error"

@@ -16,31 +16,42 @@ import io
 import re
 from typing import Any
 
-_INLINE_RE = re.compile(r"(\*\*[^*]+\*\*|__[^_]+__|\*[^*\s][^*]*\*|_[^_\s][^_]*_|`[^`]+`)")
-_TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
+_INLINE_RE = re.compile(
+    r"(\*\*[^*]+\*\*|__[^_]+__|(?<!\w)\*[^*\s][^*]*\*(?!\w)|(?<!\w)_[^_\s][^_]*_(?!\w)|`[^`]+`)"
+)
+_TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$")
 _BULLET_RE = re.compile(r"^(\s*)[-*+]\s+(.*)$")
 _NUMBER_RE = re.compile(r"^(\s*)\d+[.)]\s+(.*)$")
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _LABEL_RE = re.compile(r"^(\*\*|__)[^*_]{1,40}:(\*\*|__)|^(\*\*|__)[^*_]{1,40}(\*\*|__):")
 
 
-def _add_inline(paragraph: Any, text: str) -> None:
+def _add_inline(paragraph: Any, text: str, force_bold: bool = False) -> None:
   """Adds `text` to `paragraph`, turning **bold**, *italic* and `code` into runs."""
   pos = 0
   for m in _INLINE_RE.finditer(text):
     if m.start() > pos:
-      paragraph.add_run(text[pos:m.start()])
+      run = paragraph.add_run(text[pos:m.start()])
+      if force_bold:
+        run.bold = True
     tok = m.group(0)
     if tok.startswith(("**", "__")):
       paragraph.add_run(tok[2:-2]).bold = True
     elif tok.startswith("`"):
       run = paragraph.add_run(tok[1:-1])
       run.font.name = "Consolas"
+      if force_bold:
+        run.bold = True
     else:
-      paragraph.add_run(tok[1:-1]).italic = True
+      run = paragraph.add_run(tok[1:-1])
+      run.italic = True
+      if force_bold:
+        run.bold = True
     pos = m.end()
   if pos < len(text):
-    paragraph.add_run(text[pos:])
+    run = paragraph.add_run(text[pos:])
+    if force_bold:
+      run.bold = True
 
 
 def _cells(line: str) -> list[str]:
@@ -110,6 +121,20 @@ def build(markdown: str, title: str = "") -> tuple[bytes, dict[str, int]]:
       stats["page_breaks"] += 1
       i += 1
       continue
+    if stripped.startswith("```"):
+      flush()
+      i += 1
+      code_lines = []
+      while i < len(lines) and not lines[i].strip().startswith("```"):
+        code_lines.append(lines[i])
+        i += 1
+      if i < len(lines):
+        i += 1
+      p = doc.add_paragraph()
+      run = p.add_run("\n".join(code_lines))
+      run.font.name = "Consolas"
+      stats["paragraphs"] += 1
+      continue
     m = _HEADING_RE.match(stripped)
     if m:
       flush()
@@ -134,8 +159,7 @@ def build(markdown: str, title: str = "") -> tuple[bytes, dict[str, int]]:
       table.style = _style(doc, "Table Grid", table.style.name if table.style else "Normal")
       for c, text in enumerate(header + [""] * (ncol - len(header))):
         cell = table.rows[0].cells[c]
-        run = cell.paragraphs[0].add_run(text.replace("\\|", "|"))
-        run.bold = True
+        _add_inline(cell.paragraphs[0], text.replace("\\|", "|"), force_bold=True)
       for r, row in enumerate(rows, 1):
         for c, text in enumerate(row + [""] * (ncol - len(row))):
           cell = table.rows[r].cells[c]

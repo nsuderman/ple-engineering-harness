@@ -85,11 +85,34 @@ def pdf_text(path):
                 break
     return "\n".join(parts), False, n_pg
 
+def _docx_hf_parts(path):
+    import xml.etree.ElementTree as ET
+    headers, footers = [], []
+    try:
+        with zipfile.ZipFile(path) as zf:
+            names = sorted(zf.namelist())
+            for nm in names:
+                is_h = nm.startswith("word/header") and nm.endswith(".xml")
+                is_f = nm.startswith("word/footer") and nm.endswith(".xml")
+                if not (is_h or is_f):
+                    continue
+                root = ET.fromstring(zf.read(nm))
+                ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+                lines = ["".join(t.text or "" for t in p.iter(ns + "t")).strip() for p in root.iter(ns + "p")]
+                lines = [ln for ln in lines if ln]
+                if lines:
+                    (headers if is_h else footers).extend(lines)
+    except Exception:
+        pass
+    return headers, footers
+
 def docx_text(path):
     try:
         import docx
         d = docx.Document(path)
         parts = []
+        headers, footers = _docx_hf_parts(path)
+        parts.extend(headers)
         body = d.element.body
         # paragraphs and tables in document order
         for child in body.iterchildren():
@@ -104,17 +127,26 @@ def docx_text(path):
                         cells = []
                         for cell in row:
                             if cell.tag.endswith("}tc"):
-                                cells.append(" ".join((n.text or "") for n in cell.iter() if n.tag.endswith("}t")).strip())
+                                p_txts = [
+                                    "".join(n.text or "" for n in p.iter() if n.tag.endswith("}t")).strip()
+                                    for p in cell.iter() if p.tag.endswith("}p")
+                                ]
+                                c_txt = " ".join(x for x in p_txts if x)
+                                if not c_txt:
+                                    c_txt = "".join((n.text or "") for n in cell.iter() if n.tag.endswith("}t")).strip()
+                                cells.append(c_txt)
                         if any(cells):
                             parts.append(" | ".join(cells))
+        parts.extend(footers)
         return "\n".join(parts)
     except Exception:
         import xml.etree.ElementTree as ET
+        headers, footers = _docx_hf_parts(path)
         with zipfile.ZipFile(path) as zf:
             root = ET.fromstring(zf.read("word/document.xml"))
         ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
         paras = ["".join(t.text or "" for t in p.iter(ns + "t")) for p in root.iter(ns + "p")]
-        return "\n".join(p for p in paras if p.strip())
+        return "\n".join(headers + [p for p in paras if p.strip()] + footers)
 
 def xlsx_text(path):
     import openpyxl
@@ -133,6 +165,7 @@ def xlsx_text(path):
 
 def csv_text(path):
     lines = []
+    n = 0
     with open(path, "r", encoding="utf-8", errors="replace") as f:
         for i, ln in enumerate(f):
             if i < 60:
@@ -354,51 +387,57 @@ if not query:
 phrases = re.findall(r'"([^"]+)"', query)
 rest = re.sub(r'"[^"]+"', " ", query)
 regex = None
-if any(ch in rest for ch in "\\|[]()^$") and not phrases:
+if re.search(r"(?:\\\w|\||\.\*|\.\+|\^|\$)", rest) and not phrases:
     try:
         regex = re.compile(rest.strip(), re.I)
     except re.error:
         regex = None
-terms = [t.lower() for t in phrases] + [t.lower() for t in re.findall(r"[\w.§%/-]{2,}", rest) if not regex]
+terms = [t.lower() for t in phrases] + [t.lower() for t in re.findall(r"[\w.§%/-]{2,}", rest)]
 if not terms and regex is None:
     print("clause_search: no usable search terms")
     raise SystemExit(0)
 
-hits = []
-for d in docs:
-    sup = d.get("status") == "superseded"
-    if sup and not include_sup and not doc_filter:
-        continue
-    lines = lines_of(d)
-    low = [ln.lower() for ln in lines]
-    page, head = None, None
-    pages, heads = [], []
-    for ln in lines:
-        pm = PAGE_RE.match(ln)
-        if pm:
-            page = pm.group(1)
-        else:
-            h = heading_of(ln)
-            if h:
-                head = h
-        pages.append(page)
-        heads.append(head)
-    for i in range(len(lines)):
-        if regex is not None:
-            if not regex.search(lines[i]):
-                continue
-            score = 1.0
-        else:
-            if not any(t in low[i] for t in terms):
-                continue
-            window = " ".join(low[max(0, i - 2): i + 3])
-            score = sum(1 for t in terms if t in window) + 0.5 * sum(1 for t in terms if t in low[i])
-        if sup:
-            score -= 0.75
-        if d.get("status") == "brief":
-            score -= 0.5
-        snippet = " ".join(x.strip() for x in lines[max(0, i - 2): i + 4] if x.strip())[:600]
-        hits.append((score, d, i, pages[i], heads[i], snippet))
+def _run_search(use_regex, use_terms):
+    out_hits = []
+    for d in docs:
+        sup = d.get("status") == "superseded"
+        if sup and not include_sup and not doc_filter:
+            continue
+        lines = lines_of(d)
+        low = [ln.lower() for ln in lines]
+        page, head = None, None
+        pages, heads = [], []
+        for ln in lines:
+            pm = PAGE_RE.match(ln)
+            if pm:
+                page = pm.group(1)
+            else:
+                h = heading_of(ln)
+                if h:
+                    head = h
+            pages.append(page)
+            heads.append(head)
+        for i in range(len(lines)):
+            if use_regex is not None:
+                if not use_regex.search(lines[i]):
+                    continue
+                score = 1.0
+            else:
+                if not use_terms or not any(t in low[i] for t in use_terms):
+                    continue
+                window = " ".join(low[max(0, i - 2): i + 3])
+                score = sum(1 for t in use_terms if t in window) + 0.5 * sum(1 for t in use_terms if t in low[i])
+            if sup:
+                score -= 0.75
+            if d.get("status") == "brief":
+                score -= 0.5
+            snippet = " ".join(x.strip() for x in lines[max(0, i - 2): i + 4] if x.strip())[:600]
+            out_hits.append((score, d, i, pages[i], heads[i], snippet))
+    return out_hits
+
+hits = _run_search(regex, terms)
+if not hits and regex is not None and terms:
+    hits = _run_search(None, terms)
 
 hits.sort(key=lambda h: (-h[0], h[1]["id"], h[2]))
 shown, used = 0, set()

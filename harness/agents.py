@@ -56,12 +56,17 @@ any app/record actions you took (with their IDs)."""
 
 WORKFLOW_LEAN = """How to work:
 1. Read the task statement and the documents it names (`clause_search`, the full text); note every deliverable, its \
-format and path, and the hard limits.
+format and path, and the hard limits. Before drafting deliverables, check relevant connected apps (mail/messages/records, \
+including actual `From`/`To`/`Cc` headers and `Transmitted to`/`Distribution`/`Copy to` lines), inspect key drawings (`view_image`), \
+and open and audit EVERY raw data workbook (`.xlsx`/`.csv`) listed in project registers/scopes or cited by narrative reports \
+(all sheets, measured columns, and footer/distribution rows) — NEVER copy a secondary narrative summary without verifying the raw file directly.
 2. Early, write `<project_dir>/check_deliverables.py`: it checks the schema the task specifies (file names, archive \
 members, sheets, columns, layers, sections, minimum rows, JSON keys and value types — dict vs. list vs. scalar) and every hard requirement the task states that can be \
 measured from the deliverables (gates, limits, clearances, coverage, counts; the task's own thresholds; read the \
 written files back, e.g. geometry as a viewer computes it, not values your builder also stored), and exits \
-non-zero with one FAIL line per problem. Extend it as you learn the requirements; keep it under a minute.
+non-zero with one FAIL line per problem. Extend it as you learn the requirements; keep it under a minute. \
+If deliverables include a requirements/constraint register, check that EVERY numeric row includes explicit units (in a dedicated `unit` column or inline in the value cell, e.g., %, V, kW, mm — never bare unitless numbers) and exact source document + clause/table ID. \
+If deliverables include tailored specification or contract `.docx` sections adapted from master templates, programmatically scan EVERY delivered section to verify: (a) zero unresolved template placeholders, tailoring brackets, master-guide notes, or excluded/out-of-scope guide citations remain; (b) reference lists match only standards actually cited in the section body; (c) section filenames and internal cross-references match the required section numbering; and (d) every binding project requirement, review comment, equipment rating, and scope exclusion from the project basis appears in its target section text.
 3. Write one build script that writes every deliverable in its final format at its required path, run it, and fix \
 it until the checker passes. Improve it in place; do not start over. Explore inline as much as you like (look at a \
 value, test a call, skim a table), but compute every number that goes into a deliverable in saved scripts the \
@@ -72,7 +77,20 @@ current results.
 your solver on that benchmark first and confirm exact agreement. Check global equilibrium / conservation balances \
 (reactions vs. applied loads, mass/energy/capacity vs. demand) across EVERY scenario or load case, check numerical \
 agreement across all output files (schedules, drawings, calculations, reports) within stated tolerances, fix what is \
-wrong, rebuild, and finish. Batch independent commands into one tool call or one script instead of many small probes."""
+wrong, rebuild, and finish. Batch independent commands into one tool call or one script instead of many small probes. \
+Whenever the project includes as-built drawings, DXF/IFC models, scan reports, RFIs, or schedules, programmatically \
+reconcile entity counts and dimensions (bays, openings, piers, panels, spans, circuits, equipment) 1:1 between the \
+as-built record and your solver/deliverable model inside `check_deliverables.py`.
+5. Forensic premise and record audit (before drafting or certifying any conclusion):
+   (a) Physical geometry & state (3D envelope, cascade & cross-section consistency): verify on the latest drawings/plans and progress records the full 3D constructed/enclosed state (floors/mats, walls, overhead slabs/ceilings/headroom, and existing piles/utilities) before accepting any assumed load case, open-cut geometry, elevation, water table, surcharge, or equipment access; explicitly reject premises the drawings make physically impossible — and do NOT stop at the headline rejection: state explicitly that the submittal's geometry/load premise is fundamentally invalidated (not merely isolated arithmetic edits), re-derive and reject every dependent parameter (actual clear/retained height from finished floor to subgrade, whether hydrostatic/water head or surface surcharge can physically act inside an enclosed structure, whether elements/anchors fall inside completed structure volume, and physical constructability/rig headroom), AND purge the invalidated load/hydrostatic/surcharge/pressure basis from EVERY section and carry-forward table (never reject it in one section while carrying it forward in another).
+   (b) Authorizations, pay items & conflicted inputs: never assume or invent agency approvals, easements, or published schedule/pay items absent from the record — state explicitly when no document authorizes an action or no published item matches (adding $0 for unmatched items). Once a governing geometric or physical input conflicts across active drawings/records, declare the calculation unverifiable and do NOT publish "resolved" or sensitivity-bracketed calculation tables as if established until all conflicting governing inputs are formally reconciled (corroborating one geometric parameter such as plan width does NOT resolve a conflict in another governing parameter such as underside elevation/depth that alters downstream stress or load math).
+   (c) Complete tables & revision history: whenever a calculation or submittal cites a drawing/document revision and issue date (e.g., `Sheet X Rev.N dated MM/DD/YYYY`), verify that exact revision number AND issue date exist verbatim in the drawing's revision table (flag phantom dates or mismatched revisions). Whenever comparing two raw lab/test/monitoring workbooks or summarizing a raw workbook against a narrative/calculation report, open the raw file directly and present a COMPLETE side-by-side comparison of EVERY measured numeric column (raw min–max ranges from each source) — never stop after reporting only the first differing parameter.
+   (d) Transmittal routing: verify actual `From`/`To`/`Cc` headers AND `Transmitted to` / `Distribution` / `Copy to` lines in emails, field logs, monitoring sheets, and reports against who the specification or contract requires to be notified upon a threshold exceedance or hold-point, rather than only quoting the clause.
+   (e) Hold-point conservatism & precision: when an open governing deficiency impacts a contractual hold-point or monolithic/shared structure, issue a clean, UNCONDITIONAL hold on the upcoming milestone/placement until resolved and verified — do NOT invent conditional partial-release workarounds absent from project records; keep full unrounded intermediate precision in calculations and round only at the specified summary/bond level (showing both exact and rounded figures).
+6. Epistemic, approval & disposition discipline (ONLY for engineering memos, reviews, and verification determinations — never apply HOLD/undetermined refusal to compliant design/optimization packages):
+   (a) Explicit absence: if project records lack the data, test record, approval, or analysis needed to answer a question, state that affirmatively ("the record contains no X; Y cannot be evaluated / remains unestablished") and state explicitly ("none applied") when no multiplier or allowance is applied — never substitute a proxy.
+   (b) Approval & contractual pathway: when a determination depends on a permit, approval, or contractual action, state explicitly the governing instrument (document, date, clause), determination status, decision-maker, required written instrument/signatory/deadline, any prohibited prior action, and a direct yes/no answer.
+   (c) Disposition discipline: never close, accept, or issue an unconfirmed figure as operative capacity — keep unconfirmed items OPEN with closing actions/due dates and enforce the identical disposition across every memo, letter, tracker, and app record."""
 
 MCP_DIRECT = """
 

@@ -145,7 +145,7 @@ def priority_key(item):
     _, rel, ext, sz = item
     low = rel.lower()
     sup_penalty = 2 if any(k in low for k in (
-        "superseded", "cancelled", "canceled", "void", "obsolete", "license"
+        "superseded", "cancelled", "canceled", "void", "obsolete", "license", "archive"
     )) else 0
     high_pri = 0 if any(k in low for k in (
         "readme", "rfi", "addend", "amendment", "ahj", "criteria", "spec",
@@ -257,11 +257,21 @@ def read_doc(fpath, ext):
     return ""
 
 SUP_NAME_RE = re.compile(r"(?:^|[^a-z0-9])(superseded|cancelled|canceled|void|obsolete)(?:[^a-z0-9]|$)", re.I)
+ARCHIVE_PATH_RE = re.compile(r"(?:^|[/\\])archive(?:[/\\]|$)", re.I)
+SUP_HEADER_RE = re.compile(
+    r"\b(?:archive\s+copy\b.{0,40}\bsupersed\w*|superseded\s*[-–—:]\s*see\s+rev|"
+    r"this\s+revision\s+has\s+been\s+superseded|superseded\s+in\s+its\s+entirety)\b",
+    re.I,
+)
 
 def classify_doc(rel_sub, ext, txt):
     low = rel_sub.lower()
     head = txt[:4000].lower()
-    explicit_sup = bool(SUP_NAME_RE.search(rel_sub))
+    explicit_sup = bool(
+        SUP_NAME_RE.search(rel_sub)
+        or ARCHIVE_PATH_RE.search(rel_sub)
+        or SUP_HEADER_RE.search(head[:1000])
+    )
     if re.search(r"addend|amendment|bulletin|(?:^|[^a-z])asi(?:[^a-z]|$)", low):
         dtype, rank = "addendum", 95
     elif re.search(r"(?:^|[^a-z])ahj(?:[^a-z]|$)|code.?official|permit.?review", low):
@@ -820,8 +830,8 @@ if doc_arg:
         if vf and os.path.exists(vf):
             with open(vf, "r", encoding="utf-8", errors="replace") as fp:
                 txt = fp.read()
-            idx_c = txt.find("## Extracted Content\n")
-            body = txt[idx_c + 21:] if idx_c >= 0 else txt
+            m_ec = re.search(r"^## Extracted Content[^\n]*\n", txt, re.M)
+            body = txt[m_ec.end():] if m_ec else txt
             print("--- Content Preview ---")
             print(body[:4500])
     raise SystemExit(0)
@@ -862,8 +872,8 @@ for n in nodes:
     if vf and os.path.exists(vf):
         with open(vf, "r", encoding="utf-8", errors="replace") as fp:
             raw_v = fp.read()
-        idx_c = raw_v.find("## Extracted Content\n")
-        body = raw_v[idx_c + 21:] if idx_c >= 0 else raw_v
+        m_ec = re.search(r"^## Extracted Content[^\n]*\n", raw_v, re.M)
+        body = raw_v[m_ec.end():] if m_ec else raw_v
     elif n.get("excerpt"):
         body = n["excerpt"]
     if pat:
@@ -1060,8 +1070,9 @@ if vf and os.path.exists(vf):
         note_line = f"- `{now_ts}`: {note}\n"
         if "## Engineer Notes\n" in md:
             md = md.replace("## Engineer Notes\n", f"## Engineer Notes\n{note_line}", 1)
-        elif "## Extracted Content\n" in md:
-            md = md.replace("## Extracted Content\n", f"## Engineer Notes\n{note_line}\n## Extracted Content\n", 1)
+        elif re.search(r"^## Extracted Content[^\n]*\n", md, re.M):
+            m_ec = re.search(r"^## Extracted Content[^\n]*\n", md, re.M)
+            md = md[:m_ec.start()] + f"## Engineer Notes\n{note_line}\n" + md[m_ec.start():]
         else:
             md = md.rstrip() + f"\n\n## Engineer Notes\n{note_line}"
     with open(vf, "w", encoding="utf-8") as fp:

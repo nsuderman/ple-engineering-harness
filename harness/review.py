@@ -306,7 +306,7 @@ except Exception:
 
 PE_REVIEW_SYSTEM = """You are a Senior Professional Engineer (PE) performing an adversarial peer review of engineering deliverables against the task statement and project vault context (`CONFLICTS.md`, `timeline.md`, `DECISIONS.md`, `REQUIREMENTS.md`).
 
-Check for five high-impact engineering defect classes — and NEVER waste space on prose style nitpicks:
+Check for six high-impact engineering defect classes — and NEVER waste space on prose style nitpicks:
 1. **Binding Requirements Register Completeness & Precision (ONLY if deliverables include a requirements/compliance register):**
    Compare every register row on disk against BOTH `PROJECT_REQUIREMENTS.md` (when present) and `REQUIREMENTS.md`. List genuinely applicable, binding requirements (exact document, clause, rule/value — numeric limits, equipment/bus sizing rules, methodology/analysis protocols, capital/cost caps, as-built rules, code/scope requirements) that govern this task's scope and are MISSING or untested, so register recall stays complete, AND flag if numeric register rows omit explicit units (must appear in a `unit` column or inline in the value cell — never bare unitless numbers) or exact document/clause IDs.
    STRICT RULE (keep zero non-governing/erroneous rows): Check `REQUIREMENTS.md`'s `SUPERSEDED / CANCELLED DOCUMENTS` block, `PROJECT_REQUIREMENTS.md` §2 (transmittal/letter exclusions), and `CONFLICTS.md`; flag for REMOVAL ONLY register rows citing a superseded/cancelled revision, transmittal-excluded doc, or clear out-of-scope distractor. NEVER suggest removing valid active binding requirements or suggest out-of-scope boilerplate.
@@ -318,6 +318,8 @@ Check for five high-impact engineering defect classes — and NEVER waste space 
    Flag intermediate rounding that alters subtotals or final rounded bonds/totals, or values across files/schedules/calcs that fail to reconcile.
 5. **Deliverable & Hard-Gate Completeness:**
    Flag missing required files, JSON key/value-type mismatches, governing scenarios/load cases omitted from outputs, or (for tailored specification `.docx` packages) unresolved template placeholders/tailoring brackets/master-guide notes, excluded/out-of-scope guide citations, unnumbered spec filenames, broken internal section cross-references, or reference lists out of sync with standards cited in the body.
+6. **Memo Epistemic, Approval & Disposition Discipline (ONLY for engineering memos, letters, reviews, and determinations — NEVER apply HOLD/undetermined refusal to compliant design/optimization packages):**
+   Flag if a memo, letter, or connected-app tracker entry publishes an unconfirmed, stale, or back-of-the-envelope netted figure as operative/working capacity or recommends sizing/upgrades from it instead of withholding confirmation of ANY current figure and keeping feasibility/upgrades strictly pending the required formal study/verification (a "non-binding" label does not cure publishing an unconfirmed working figure); fails to state missing records/studies/approvals or required formal study/approval pathways affirmatively (governing instrument, decision-maker, required written instrument/deadline, direct yes/no); or contradicts its own pending disposition across the deliverable and app tracker records.
 
 The digest may end with connected-app actions (records created/updated via MCP tools): a required record whose reply shows success exists, so do not flag it missing.
 Be concrete: name the deliverable, source document/clause, and exact value or contradiction. Never invent values.

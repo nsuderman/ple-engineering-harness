@@ -1,134 +1,185 @@
-# Built Like an Engineering Office: A Lean, Self-Verifying Harness for Physical Engineering
+# PLE Engineering Harness
 
-![Cover](figures/cover_kaggle.png)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![Model](https://img.shields.io/badge/Model-google--cloud%2Fgemini--4--neon-4285F4.svg)](submission.yaml)
+[![Dev Mean](https://img.shields.io/badge/Dev%20Mean-0.582%20(29%2F29%20scored)-10b981.svg)](#benchmark-results)
+[![Mean Cost](https://img.shields.io/badge/Mean%20Cost-%249.55%2Ftask%20(1.90x%20lower)-f59e0b.svg)](#benchmark-results)
 
-## Submission Metadata
-- **Committed Single Target (`submission.yaml`):** `google-cloud/gemini-4-neon` (`HARNESS_EFFORT: "high"`, `COMPACT_AT_TOKENS: "120000"`)
-- **GitHub Repository:** `https://github.com/nsuderman/ple-engineering-harness`
-- **40-Char Commit SHA (`git rev-parse HEAD`):** `f35f6be72d8ed1a49ac7da39e1b65e351ae0dcf8`
-- **Media Gallery Images:** `cover_kaggle.png` · `fig1_architecture_kaggle.png` · `fig2_pareto_kaggle.png` · `fig3_breakdown_kaggle.png`
+A model-agnostic, task-agnostic single-agent engineering harness (`v2.0.2`) for **Physical-Engineering's Last Exam (PLEBench)** built on `taskbridge.py`. It pairs a stdlib-only knowledge vault and Turn-0 water-fill requirement extractor inside the isolated task container with heavy format-generic verification (`ifcopenshell` 3D BVH clash detection, `ForensicVerifier`, PyMuPDF/Pillow vision rendering, `python-docx` generation) inside the serve container.
 
----
+> **Companion Visual Writeup:** [writeup-review branch](https://github.com/nsuderman/ple-engineering-harness/tree/writeup-review)
 
-## Summary
-
-A frontier LLM dropped cold into a 40-file physical-engineering folder acts like a talented junior engineer working without an office QA process. It rarely fails on the math—instead, it misses a revision buried in an email, ships a 3D IFC model with a sub-millimeter pipe clash, overwrites working work late in the run, or burns tokens across subagents. In PLE, breaking even one hard rule drops the whole optimization score to **zero** (`0.4 p + 0.6 G O'`, where `G = 0`).
-
-I built a **single-agent harness** (`~11.3k` custom Python LOC; `12.8k` total with `taskbridge.py`, zero task-specific rules) around four office habits:
-1. **Upfront project intake (Turn 0):** Pull full text from every PDF, Word doc, spreadsheet, CAD drawing, email, and connected app before designing.
-2. **Live physical QA on real files:** Run 3D IFC geometry checks, JSON type checks, register checks, and placeholder scans inside the serve container whenever deliverables change—even when the task container lacks CAD libraries.
-3. **Prefix-cache discipline:** Rewriting earlier messages breaks the provider cache and forces full-price re-ingestion. Leaving history untouched sustains **78–79% mean cache hits** across models and cuts spend ~`3×`.
-4. **Protect passing work until exit:** Snapshot passing deliverables (`Keeper`), verify prompt coverage before exit (`review.py`, `guardrails.py`), and auto-build missing `.zip` files (`safety_net.py`).
-
-Across all **29 public dev tasks**, **`google-cloud/gemini-4-neon`** scored **`0.543` mean** (`$5.97/task`, `$173.08` total, `30.7 min` median, **0 crashes, 0 zeros**)—beating the `#1` official Neon baseline (`0.525 @ $18.13/task`) at **`3.04×` lower cost** and clearing the `0.138` prize floor by **`3.93×`**. On **`grok-4.7`**, the identical harness scored **`0.434` (`$4.22/task`, 29/29 dev, 0 zeros)** vs. the official Grok baseline of **`0.302` (`$8.01/task`)** (**`+44%` score at `47%` lower cost**).
+- **Fair-play & portability:** Zero task-name detection, zero grader inspection, zero hardcoded task values, single declared `google-cloud/gemini-4-neon` model across all calls, and pure function tools running inside the task container.
 
 ---
 
-## 1. How the Harness Works
+## Benchmark Results
 
-![Figure 1: Two-Container Architecture](figures/fig1_architecture_kaggle.png)
+Evaluated on the full **29-task official PLEBench dev set** (`kit` v1):
 
-One continuous agent runs inside `serve.py` across **two isolated containers** over `TaskBridge`: heavy CAD/BIM and document libraries (`ifcopenshell`, `PyMuPDF`, `python-docx`, `Pillow`, `pytest`) live in the serve container (`2 CPU`, `4 GB` RAM, read-only root), while stdlib intake scripts keep `/app/` clean.
+| Configuration | Mean Score | Median | Min – Max | Scored / Crashes | Mean Cost / Task | Total Cost | Median Runtime |
+|---|---:|---:|---:|---|---:|---:|---:|
+| **PLE Harness `v2.0.2` (`google-cloud/gemini-4-neon`)** | **0.5824 (0.582)** | **0.527** | `0.210 – 1.000` | **29/29 · 0 crashes · 0 zeros** | **$9.55** | $277.08 | 56.4 min |
+| PLE Harness `v1.0.0` (`google-cloud/gemini-4-neon`) | 0.5428 (0.543) | 0.429 | `0.212 – 1.000` | 29/29 · 0 crashes · 0 zeros | **$5.97** | $173.08 | 30.7 min |
+| Official `#1` Baseline (`gemini-4-neon`) | 0.525 | — | — | — | $18.13 | — | — |
+| **PLE Harness (`grok-4.7`, cross-model)** | 0.434 | 0.307 | — | 29/29 | $4.22 | $122.26 | 32.9 min |
+| Stage 1 Prize Floor | 0.138 | — | — | — | — | — | — |
 
-- **Turn-0 Project Vault (`vault.py`, `fulltext.py`, `readers.py`, `reqsweep.py`):** Before Turn 1, stdlib readers extract full text from PDFs, `.docx`, `.xlsx/.xls`, `.dxf`, `.eml`, `.ics`, `.pptx`, `.step/.ifc`, and FreeCAD files into `/tmp/_ple_vault/`. They build `DOSSIER.md`, flag vector CAD PDFs needing vision, group 300+ MCP tools by app family (`mail`, `Nextcloud`, `Wiki.js`, `Redmine`), extract normative clauses into `REQUIREMENTS.md`, and index active vs. superseded docs for `clause_search` and `vault_search`.
-- **1-Turn Vision & Word Authoring (`images.py`, `docx_writer.py`):** `view_image` renders PDF zoom crops (`region=[x0,y0,x1,y1]`) into **the next turn only**, keeping history lean and text-only. `write_docx` builds clean `.docx` files while retaining an editable Markdown source.
-- **Live Physical QA (`checker.py`, `deliverables.py`):** Runs `check_deliverables.py` plus automatic checks: full IFC4 EXPRESS rules (`express_rules=True`), serve-side 3D mesh BVH clash checks, semicolon-packed Excel checks, recursive JSON key/value-type checks (`_json_shape`), standalone Python import checks, and placeholder scans (`TODO`, stubs).
-- **Boards, Gates & Backups (`review.py`, `stop_rule.py`, `guardrails.py`, `keeper.py`, `safety_net.py`):** Every 10 turns, tool-free checks track prompt coverage (`MET / PARTIAL / MISSING`). One-time finish gates catch unread docs, unvisited MCP apps, or thin final memos (`< 1,200` chars). `ProgressStop` uses a `12M`-token ceiling, `Keeper` restores passing/peak snapshots on late regressions, and `safety_net.py` rebuilds stale `.zip` archives on exit.
+- **`+0.057`** higher mean score than the official `#1` Gemini 4 Neon baseline (`0.5824` vs. `0.525`) at **`1.90×` lower cost** (`$9.55` vs. `$18.13` mean per task; `$8.85` median, `58.8 min` mean runtime), and **`+0.040`** (`+0.0396`) over our `v1.0.0` sweep (`0.5428`).
+- **`4.22×`** above the `0.138` Stage 1 prize floor.
+- Score distribution on Neon `v2.0.2`: **`16/29 >= 0.50`**, **`7/29 >= 0.80`**, **`3/29 = 1.000`**, **`0` crashes**, **`0` zeros**.
 
----
+### Breakdown by Engineering Domain (29 Tasks)
 
-## 2. What Broke and How I Fixed It
+| Domain | Tasks | Neon v2.0.2 Mean | Neon v2.0.2 Mean Cost | Neon v1.0.0 | Grok-4.7 Mean |
+|---|---:|---:|---:|---:|---:|
+| Civil | 9 | **0.654** | $8.26 | 0.485 | 0.487 |
+| Mechanical | 7 | **0.621** | $8.17 | 0.600 | 0.581 |
+| Electrical | 9 | 0.616 | $10.96 | **0.678** | 0.361 |
+| Structural | 4 | **0.278** | $11.73 | 0.269 | 0.223 |
 
-Fixes came from failure-log postmortems—fuzzing locally on **Qwen 4 FP8** first, then validating across **`grok-4.7`**, **`gpt-6-astra`**, **`gemini-3.8-flash`**, and **`gemini-4-neon`**.
+### Breakdown by Grading Mode (29 Tasks)
 
-### 1. One Lean Loop Beat Multi-Agent Pipelines (`heat-rejection`, Qwen 4 FP8)
-- **Legacy multi-agent** (contract → draft → refine → LLM auditors): **`0.193`**, 96m, **6.16M input tokens** (turn-49 auditor burned 2.7M tokens without rebuilding).
-- **Early single-agent (`lean` v1)** without build nudge + 48k compaction: **`0.000`**, 46m, 3.71M tokens (58 read-only turns).
-- **Single-agent + turn-20 `BUILD NOW` nudge + 96k compaction (`lean` v2):** **`0.243`**, **38m**, **3.06M tokens** — higher score in half the tokens and `2.5×` less time. Deleting `~3,800` lines (`~21%`) of subagent scaffolding raised Grok mean scores by `+0.025`.
+| Grading Mode | Tasks | Neon v2.0.2 Mean | Neon v2.0.2 Mean Cost | Neon v1.0.0 | Grok-4.7 Mean |
+|---|---:|---:|---:|---:|---:|
+| `rubric` | 14 | **0.661** | $6.90 | 0.559 | 0.440 |
+| `checks-judge` | 3 | **0.643** | $12.07 | 0.458 | 0.448 |
+| `checks` | 12 | 0.475 | $12.02 | **0.545** | 0.424 |
 
-### 2. Live 3D BVH Clash Checking Took Offset MEP Routing From `0.000` to `0.981`
-1. **Hidden EXPRESS bugs:** Enabling `ifcopenshell.validate(..., express_rules=True)` caught `1,390` missing-context entities and `302` 2D-curve violations (`ERR_VALIDATE`) mid-run.
-2. **Sub-millimeter clashes & 3D BVH (`610b8b3`):** A `>2 mm` box check missed `0.5–1.0 mm` pipe overlaps, corner wall overlaps (`Wall-05 × Wall-04`), and `0 mm` equipment touches (`TERMINATION-CRAH-04 × CHW-006`). Running full-model 3D mesh BVH (`ifcopenshell.geom.tree().clash_collision_many`) caught all defects live with zero false positives (`0.928` and `1.000` baselines).
-- **Results:** `data-hall-mep-routing`: Neon **`0.000 → 0.921`** (`18.5m`, `$2.75`), Grok **`0.935`**. `data-hall-mep-routing-offset`: Neon **`0.949`** (`$3.65`), `gpt-6-astra` **`0.000 → 0.964`** (`25.7m`, cleared 14 busway clashes), `grok-4.7` **`0.000 → 0.981`**.
+### Visual Overview
 
-### 3. Prefix-Cache Preservation & Pre-Finish Gates
-- **Prefix cache:** Skipping mid-run prefix trims during active hits (`>= 50%` over `20k+` tokens) and scaling compaction by `prompt_tokens` held **78–79% cache hit rates**, cutting Neon spend to **`$5.97/task`**.
-- **Advisory `DoneRule` (`FINISH_GRACE_TURNS=0`):** Hard stops cut Neon off at Turn 37 on `heat-rejection` (`0.000` → **`0.364`** advisory; `0.386` earlier) while still scoring `1.000` on `data-center-site-model` and `backfeed-energization-reply`.
-- **MCP app grouping & schema checks:** Grouping 300+ `apps__*` tools + `unread_apps_refusal()` lifted `permission-to-operate-memo` from **`0.068 → 0.727`**. Refusing `< 1,200`-char final memos raised `backfeed` to `1.000`; `_json_shape` value-type checks rescued `seismic-diaphragm-shear` (`0.000 → 0.234` Grok / **`0.212`** Neon).
+![Architecture Diagram](https://raw.githubusercontent.com/nsuderman/ple-engineering-harness/writeup-review/figures/fig1_architecture_kaggle.png)
 
-### What Didn't Work (Reverted)
-- **Fixed 85-turn cap:** Stopped `gemini-3.8-flash` in `8.5m` with a turn-14 stub (`0.000`) → replaced by token ceilings.
-- **Rebuild locks without backups:** Forced Qwen to overwrite working files with 100-byte stubs (`0.193 → 0.000`) → replaced by `Keeper` snapshots.
-- **Aggressive register-coverage gate:** Forced Grok on `wind-diaphragm-shear` to pad 14 distractor OSHA rules (`29 CFR 1926.757`), dropping precision `1.000 → 0.667` and score `0.183 → 0.141` → reverted before locking for Neon.
+![Cost-Score Pareto Frontier](https://raw.githubusercontent.com/nsuderman/ple-engineering-harness/writeup-review/figures/fig2_pareto_kaggle.png)
 
----
-
-## 3. Cross-Model Generalization, Results & Cost
-
-![Figure 2: Cost-Score Pareto Frontier](figures/fig2_pareto_kaggle.png)
-
-![Figure 3: The Harness Effect — Published Ranges, Ablation Jumps, and Neon Domain Profile](figures/fig3_breakdown_kaggle.png)
-
-### Full 29-Task Dev Comparison Across Model Families
-
-| Model (Family) | Dev Tasks | Mean / Median | Avg Input (Cache %) | Avg Output | Cost / Task (Total) | Median Time | Crashes / Zeros |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| **`google-cloud/gemini-4-neon`** (Google — **Submitted Target**) | **29 / 29** | **`0.543` / `0.429`** | `4.47M` (`79.1%`) | `175.7k` | **`$5.97`** (`$173.08`) | `30.7 min` | **`0` / `0`** |
-| **`grok-4.7`** (xAI — Cross-Family Validation) | **29 / 29** | **`0.434` / `0.307`** | `4.64M` (`78.3%`) | `63.9k` | **`$4.22`** (`$122.26`) | `32.9 min` | **`0` / `0`** |
-| **Model Shift (`grok-4.7 → gemini-4-neon`)** | — | **`+0.109` / `+0.122`** | `-0.17M` (`+0.8 pp`) | **`2.75×`** | **`+$1.75`** (`+41%`) | `-2.2 min` | — |
-
-Targeted cross-family checks also verified open-weight **Qwen 4 FP8** (Alibaba, local ablations), **`gpt-6-astra`** (OpenAI, `0.000 → 0.964` on MEP Offset), and **`gemini-3.8-flash`**.
-
-- **Changes that helped every model:** The lean single-agent loop, prefix-cache preservation (`79.1%` Neon / `78.3%` Grok cache hit rates; halved Qwen input tokens), Turn-0 full-text indexing, `Keeper` backups, JSON type checks (`0.000 → 0.234` Grok / `0.212` Neon on `seismic`), and 3D BVH + EXPRESS verification (`data-hall-mep-routing-offset`: `0.949` Neon, `0.964` GPT-6 Astra, `0.981` Grok 4.7) yielded **`0` crashes and `0` zeros across all 29 tasks** on both full-sweep models.
-- **Changes that helped only one model / tier:** The Turn-20 `BUILD NOW` nudge primarily rescued local **Qwen 4 FP8** (`0.000 → 0.243`) from 58-turn read loops; token ceilings replacing 85-turn caps specifically unblocked fast **Gemini 3.8 Flash** runs; advisory `DoneRule` (`FINISH_GRACE_TURNS=0`) lifted iterative optimization on **Gemini 4 Neon** (`heat-rejection`: `0.000 → 0.364`); and MCP app grouping + `unread_apps_refusal()` unlocked **Neon**'s large Electrical jump (`0.678` vs. Grok `0.361`), whereas Grok still under-synthesized multi-app context even after visiting apps.
-- **How model choice shifts accuracy and token cost (Committed Target):** On the identical harness, switching from `grok-4.7` to `google-cloud/gemini-4-neon` leaves input volume (`4.64M → 4.47M`) and cache hit rate (`78.3% → 79.1%`) virtually unchanged. Nearly the entire `+$1.75/task` cost delta (`$4.22 → $5.97`) buys **`2.75×` more reasoning/output tokens (`63.9k → 175.7k`)**, yielding **`+0.109` higher mean score** (`+0.317` Electrical, `+0.120` `checks`, `+0.119` `rubric`), while Mechanical (`0.581 → 0.600`) and Civil (`0.487 → 0.485`) are nearly model-invariant. I commit **`google-cloud/gemini-4-neon`** (`submission.yaml` @ `f35f6be72d8ed1a49ac7da39e1b65e351ae0dcf8`) as the single submission target for its accuracy lead at `3.04×` lower cost than the `#1` baseline.
-
-### Published Leaderboard & 29-Task Profile
-
-| System / Baseline | Model | Eval Split | Mean Score | Cost / Task | Notes |
-|---|---|---|---|---|---|
-| **Final Entry (This Harness)** | **`google-cloud/gemini-4-neon`** | **29 public dev (29/29 scored)** | **`0.543`** | **`$5.97`** | **`3.04×` cheaper than #1; 0 crashes, 0 zeros; 3× `1.000`, 8× `>= 0.80`** |
-| Official Benchmark #1 | Gemini 4 Neon (`hermes`) | 56 hidden test (`ple-bench.com`) | 0.525 | $18.13 | Published baseline |
-| Official Benchmark #2 | Claude Opus 5.5 (`openhands`) | 56 hidden test (`ple-bench.com`) | 0.486 | $14.87 | Published baseline |
-| Official Benchmark #3 | Gemini 4 Carbon (`agy`) | 56 hidden test (`ple-bench.com`) | 0.468 | $7.16 | Published baseline |
-| **Cross-Model Validation** | **`grok-4.7`** | **29 public dev (29/29 scored)** | **`0.434`** | **`$4.22`** | **`+44%` score, `47%` lower cost vs. official Grok baseline** |
-| Official Baseline | Grok 4.7 (`pi`) | 56 hidden test (`ple-bench.com`) | 0.302 | $8.01 | Published baseline |
-| Official Baseline | Gemini 3.8 Flash (`openhands`) | 56 hidden test (`ple-bench.com`) | 0.282 | $3.21 | Published baseline |
-| Stage 2 Prize Floor | — | 56 hidden test (`ple-bench.com`) | 0.138 | — | Minimum qualifying score (`3.93×` below this Neon entry) |
-
-*Submitted runs are measured on the 29-task public dev set; published baselines reflect the 56-task hidden test leaderboard on `ple-bench.com`.*
-
-| Domain / Grading Slice (29 Dev Tasks) | Count | Neon Mean | Neon Avg Cost | Grok 4.7 Mean |
-|---|---:|---:|---:|---:|
-| **Electrical / Mechanical / Civil / Structural** | 9 / 7 / 9 / 4 | `0.678 / 0.600 / 0.485 / 0.269` | `$7.26 / $4.50 / $4.92 / $7.98` | `0.361 / 0.581 / 0.487 / 0.223` |
-| **Grading: `rubric` / `checks` / `checks-judge`** | 14 / 12 / 3 | `0.559 / 0.545 / 0.458` | `$4.93 / $6.61 / $8.28` | `0.440 / 0.424 / 0.448` |
+![29-Task Score Breakdown](https://raw.githubusercontent.com/nsuderman/ple-engineering-harness/writeup-review/figures/fig3_breakdown_kaggle.png)
 
 ---
 
-## 4. Clean Code & Reproducibility
+## Architecture & Key Engineering Mechanisms
 
-- **Repository layout:** `submission.yaml`, `serve.py`, `taskbridge.py`, pinned `requirements.txt` (`ifcopenshell==0.8.4.post1`, `pytest==9.2.0`), modular `harness/`, 4 format skills (`harness/skills/`), and all 29 exported `artifacts/`.
-- **Fair play & zero leakage:** Zero task-name branching, zero hardcoded domain values, zero grader inspection, zero API keys/private endpoints, and all LLM calls use only `MODEL_NAME` (`google-cloud/gemini-4-neon`).
-- **Verify locally (from `ple/`):**
-  ```bash
-  uv run python -m kit validate ../ple-harness
-  uv run python -m kit artifacts ../ple-harness
-  uv run python -m kit check ../ple-harness --env-file local.env
-  uv run python eval/run.py ../ple-harness --env-file local.env
-  ```
+```mermaid
+flowchart LR
+  subgraph SC["Serve Container (2 CPU, 4 GB, read-only root)"]
+    direction TB
+    S["serve.py (lean orchestration loop)"]
+    LLM["harness/llm.py (Chat Completions + Responses API, cache control)"]
+    IMG["harness/images.py (PyMuPDF/Pillow transient vision + crops)"]
+    DOCX["harness/docx_writer.py (Markdown -> .docx builder)"]
+    CHK["harness/checker.py + verifier.py + deliverables.py (3D BVH IFC & forensic checks)"]
+    REV["harness/review.py + stop_rule.py + guardrails.py (PE Review & single-gate controls)"]
+    KEEP["harness/keeper.py + safety_net.py (regression restore + .zip build)"]
+    S --- LLM
+    S --- IMG
+    S --- DOCX
+    S --- CHK
+    S --- REV
+    S --- KEEP
+  end
 
-### Citation
-```bibtex
-@misc{han2026ple,
-  title         = {{PLE}: Physical-Engineering's Last Exam},
-  author        = {Rujun Han and Yufan Zhuang and Arijit Ray and Han Yu and
-                   Zhongying CuiZhu and George Lee and Yifei Ming and Binz Roy and
-                   Varun Sakalkar and Vishy Tirumalashetty and Burak Gokturk and
-                   Tomas Pfister and Chen-Yu Lee},
-  year          = {2026},
-  eprint        = {2610.30537},
-  archivePrefix = {arXiv},
-  primaryClass  = {cs.AI},
-  url           = {https://arxiv.org/abs/2610.30537}
-}
+  MG["Model Gateway (google-cloud/gemini-4-neon via HTTPS)"]
+
+  subgraph TC["Task Container (isolated workspace /app)"]
+    direction TB
+    V["/tmp/_ple_vault/ (fulltext index, conflicts, decisions, REQUIREMENTS.md)"]
+    CD["check_deliverables.py + domain scripts"]
+    MCP["Task MCP App Servers (grouped by app family)"]
+  end
+
+  SC <-->|"HTTPS (model endpoint only)"| MG
+  SC <-->|"TaskBridge WebSocket (taskbridge.py)"| TC
 ```
+
+The serve container isolates heavy document and CAD libraries (`Pillow`, `PyMuPDF`, `python-docx`, `ifcopenshell`) so verification and multimodal rendering work even on minimal task images. Inside the task container, zero-dependency stdlib helpers index inputs and check deliverables under `/tmp` without polluting graded workspace folders.
+
+1. **Turn-0 Document Vault, Full-Text Index, Water-Fill Req Extractor & CAD PDF Detection (`fulltext.py`, `readers.py`, `vault.py`, `reqsweep.py`):**
+   - Automatically builds a Turn-0 dossier, conflict/decision graph (`CONFLICTS.md`, `DECISIONS.md`), water-fill normative requirement sweep (`REQUIREMENTS.md`), and zero-truncation searchable store under `/tmp/_ple_vault/fulltext/` spanning PDF, DOCX, XLSX/XLS, DXF, EML, ICS, PPTX, STEP/IFC, FreeCAD (`.fcstd`), HTML, and plain text.
+   - Detects vector/CAD drawing PDFs at Turn 0 and lists unindexed binary assets in `NOT_INDEXED.txt` so the agent knows which sheets require visual inspection.
+   - Provides `clause_search` (keyword/phrase/regex + document outlines) and `vault_search` / `vault_tag` with active vs. superseded status preservation.
+2. **Multimodal Vision, Word Authoring & Generic MCP File Hydration (`images.py`, `docx_writer.py`, `serve.py`):**
+   - `view_image` renders images and PDF pages (with fractional `[x0, y0, x1, y1]` region cropping) in the serve container and injects the rendered crop into a **transient next-turn user message only**, keeping long-horizon text history compact and cache-friendly.
+   - `write_docx` compiles structured Markdown (tables, headings, formulas, lists) into clean `.docx` deliverables while retaining the editable Markdown source.
+   - Recursive `_hydrate_mcp_args()` resolves `@file_base64:<path>` and `@file_text:<path>` placeholders at dispatch time, preventing multi-minute base64 streaming timeouts on large binary MCP uploads.
+3. **3-Layer Defense-in-Depth & Format-Generic QA (`checker.py`, `verifier.py`, `deliverables.py`, `skills/`):**
+   - Runs `check_deliverables.py`, format-generic checks, and an independent `ForensicVerifier` (`verifier.py`) tailored to physical-engineering deliverables:
+     - **IFC 3D geometry & schema (`ifcopenshell`):** EXPRESS schema rules plus `ifcopenshell.geom` **full-model 3D BVH clash detection** (`IfcFlowSegment` overlaps `> 2 mm`, zero-gap touching against walls/equipment, and equipment-wall contact checks).
+     - **JSON / ZIP / Office / Python / Placeholders:** JSON value-type schema checks, ZIP and Office XML container integrity, standalone `.py` local-import validation, scenario equilibrium checks, and `TODO`/stub placeholder scanning.
+     - **On-demand format checklists (`harness/skills/`):** `fmt_ifc_ifcopenshell`, `fmt_dxf_ezdxf`, `fmt_excel_openpyxl`, and `fmt_csv_md_zip`.
+4. **PE Review, Scoped Memo Discipline & Single-Gate Finish Controls (`guardrails.py`, `review.py`):**
+   - Discovers MCP app servers and groups them by app family in the prompt catalog; enforces `PE Review`, scoped memo epistemic/disposition checks (grounded uncertainty & no premature sign-off without supporting calculations), and one-time single-gate nudges (`unread_apps_refusal`, `unread_docs_refusal`, `thin_final_refusal`) without trapping active solves (`FINISH_GRACE_TURNS=0`).
+5. **Prefix-Cache Preservation, Timeout Recovery, `Keeper` & Exit `safety_net` (`llm.py`, `keeper.py`, `safety_net.py`):**
+   - Avoids destructive message-history rewrites while provider prefix-cache hits are active, fixes hosted compaction edge cases, steps down `no_think=True` and caps consecutive `APITimeoutError` retries, and retries transient `content_filter` or 400 errors automatically.
+   - Snapshots last-passing and content high-water-mark deliverables in `/tmp/_ple_keep/` (`keeper.py`), restoring on accidental regression, and builds or refreshes required `.zip` deliverables at exit (`safety_net.py`).
+
+---
+
+## Repository Structure
+
+| Path | Responsibility |
+|---|---|
+| `submission.yaml` | Competition manifest (`google-cloud/gemini-4-neon`, `HARNESS_MODE=lean`, `HARNESS_EFFORT=high`, `COMPACT_AT_TOKENS=120000`) |
+| `requirements.txt` | Serve-container dependencies (`openai`, `websockets`, `pillow`, `pymupdf`, `python-docx`, `ifcopenshell`, `pytest`) |
+| `serve.py` | Main TaskBridge serve entrypoint, tool dispatch, context management, and exit lifecycle |
+| `taskbridge.py` | Upstream TaskBridge WebSocket protocol client, HTTP `Relay`, and `MCPClient` |
+| `artifacts/` | Official exported 29/29 dev-set artifacts (`manifest.json` + per-task deliverables/trajectories) |
+| `harness/agents.py` | Lean system prompt templates, grouped MCP app catalog, and Turn-0 environment formatting |
+| `harness/config.py` | Effort profiles (`low`/`medium`/`high`/`max`), runtime defaults, and env overrides |
+| `harness/llm.py` | Streaming client (Chat Completions + Responses API), prefix-cache preservation, loop cutoff, retries, and `400` auto-remedies |
+| `harness/tools.py` | Function-tool schemas, AST syntax/import/placeholder checks on Python writes, and output spillover |
+| `harness/fulltext.py` | Turn-0 full-text extraction (`/tmp/_ple_vault/fulltext/`) and `clause_search` |
+| `harness/readers.py` | Stdlib readers for `.eml`, `.ics`, `.pptx`, `.fcstd`, `.step`/`.ifc`, `.dxf`, `.xls`, HTML, and text formats |
+| `harness/vault.py` | Turn-0 metadata/conflict graph (`CONFLICTS.md`, `DECISIONS.md`, CAD PDF flags, `vault_search`, `vault_tag`) |
+| `harness/reqsweep.py` | Turn-0 sweep of normative requirement clauses (`REQUIREMENTS.md`) and register coverage tracking |
+| `harness/images.py` | `view_image` renderer/cropper with transient single-turn image injection |
+| `harness/docx_writer.py` | `write_docx` Markdown-to-Word builder in the serve container |
+| `harness/checker.py` | `check_deliverables.py` runner plus 3D BVH IFC collision, JSON schema, Office/ZIP, and placeholder checks |
+| `harness/deliverables.py` | Programmatic deliverable integrity inspection, fingerprints, JSON schema validation, and pre-finish checks |
+| `harness/keeper.py` | Tracks last passing deliverables (`/tmp/_ple_keep/good`) and content peak (`/tmp/_ple_keep/peak`) |
+| `harness/verifier.py` | Independent `ForensicVerifier` deliverable audit and scoped memo epistemic/disposition checks |
+| `harness/review.py` | Digest builder, `PE Review`, requirements gap review, progress boards, `DoneRule`, and `CheckCoverage` |
+| `harness/stop_rule.py` | `ProgressStop` token ceiling, stale-build nudges, and rebuild lock |
+| `harness/guardrails.py` | Prompt deliverable discovery, unread-doc/app/thin-final single gates, and anti-loop/anti-delete guards |
+| `harness/safety_net.py` | Builds or refreshes `.zip` deliverables at finish/exit from staged files when missing or stale |
+| `harness/skills.py` & `harness/skills/` | On-demand format checklists (`fmt_ifc_ifcopenshell.md`, `fmt_dxf_ezdxf.md`, `fmt_excel_openpyxl.md`, `fmt_csv_md_zip.md`) |
+| `harness/telemetry.py` | Structured JSONL event stream (`/tmp/_ple_vault/harness_events.jsonl`) |
+
+---
+
+## Configuration (`submission.yaml` & Runtime Env)
+
+Defaults in [`submission.yaml`](submission.yaml) and [`harness/config.py`](harness/config.py):
+
+| Variable | Submitted / Default | Description |
+|---|---|---|
+| `HARNESS_MODE` | `lean` | Lean single-agent mode (unified tool loop, Turn-0 dossier, format checks, single-gate finish controls) |
+| `HARNESS_EFFORT` | `high` | Reasoning/output profile (`low`, `medium`, `high`, `max`). `high` sets `max_output_tokens=32000`, `max_turns=85` |
+| `COMPACT_AT_TOKENS` | `120000` (`submission.yaml`; `96000` fallback) | Prompt token threshold triggering context compaction |
+| `MAX_OUTPUT_TOKENS` | `32000` (`high`) | Maximum completion tokens per turn (clamped to remaining context window) |
+| `MAX_REASONING_CHARS` | `24000` (`high`) | Reasoning-char guard before retrying with lighter thinking |
+| `STOP_RULE` | `progress` | Stops on `DoneRule`, `TOKEN_CEILING`, or model completion rather than a fixed turn ceiling |
+| `TOKEN_CEILING` | `12000000` | Total prompt + completion token ceiling (`0` disables) |
+| `BOARD_EVERY` / `REQ_REVIEW` | `10` / `1` | Periodic progress board cadence (`0` disables) and requirements gap review toggle |
+| `FINISH_GRACE_TURNS` | `0` | Prevents shallow progress boards from force-stopping active iterative solves |
+
+---
+
+## Verification & Reproduction
+
+From the PLEBench competition kit directory (`ple/`):
+
+```bash
+# Validate dev artifacts against manifest.json
+uv run python -m kit artifacts ../ple-harness
+
+# Full submission check (manifest, files, Docker build, model probe, smoke, MCP, artifacts)
+uv run python -m kit check ../ple-harness --env-file local.env
+
+# Run individual or full dev-set evaluations
+uv run python eval/run.py ../ple-harness --env-file local.env --tasks <task-id>
+```
+
+---
+
+## License
+
+Licensed under the **Apache License, Version 2.0** — see [`LICENSE`](LICENSE) for full terms and upstream `taskbridge.py` attribution.

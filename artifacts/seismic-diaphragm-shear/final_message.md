@@ -1,69 +1,60 @@
-# Building B — Seismic Diaphragm & Precast Shear Wall Delegated Design Summary
+### Engineering Determination & Final Summary — Building B Lateral Load Path Design
 
-## 1. Determination & Selected Lateral System
+The delegated lateral force-resisting design and analysis package for **Building B (Continental Divide Data Center, Lewis and Clark County, Montana)** is complete, verified against the project's **DAP-2 Rev 1** 2D finite-element semi-rigid diaphragm protocol across all 12 **SDC-02 Rev 2** load cases (`S01`–`S12`) plus a 20-case held-out robustness envelope, and packaged into:
 
-- **Selected Seismic Force-Resisting System (SFRS):** **Intermediate Precast Shear Walls** (`intermediate_precast`) per **ASCE/SEI 7-22 Table 12.2-1 Row A.6**, **UFC 3-301-01 Table 3-1**, **ACI 318-19 Sections 18.2.1.6 & 18.5**, and **2024 IBC Section 1905.3**.
-- **Design Format:** **LRFD (Strength Design)** applied consistently throughout all loads, capacities, calculations, drawings, and schedules (`SDC-02` Rev 2 Section 9).
-- **Diaphragm Design Method:** **ASCE/SEI 7-22 Sections 12.10.1 & 12.10.2** (Traditional Diaphragm Design), analyzed per **DAP-2 Rev 1** Stage A (precast panel-and-joint matrix, verified against VP-1) and Stage B (4 ft × 4 ft orthotropic Q4 roof diaphragm FEM with explicit openings `RO-1` and `RO-2`, three-idealization envelope).
-- **Total Installed Lateral Scope Cost:** **$329,573.20** against the **$395,000.00** capital budget cap (`PROC-114` Rev 2) — **$65,426.80 under budget** with all safety, capacity, drift, anchorage, and erection bracing requirements satisfied.
-
----
-
-## 2. Governing Seismic Parameters & Code Basis
-
-| Parameter | Value | Governing Source |
-|---|---|---|
-| Building Code | 2024 IBC (MT ARM 24.301.131), ASCE/SEI 7-22, ACI 318-19, AISI S310 | `SDC-02` Rev 2 Sec 1 |
-| Risk Category & $I_e$ | **Risk Category III**, **$I_e = 1.25$** (911 emergency comms tenant) | `OBD-CDDC-B` Sec 1.4; `SDC-02` Rev 2 Sec 2; ASCE 7-22 Table 1.5-2 |
-| Site Class | **Site Class D** ($V_{s,100} = 905\text{ ft/s}$) | `GEO-2026-071` Sec 4 |
-| Spectral Accelerations | **$S_{DS} = 0.44\text{ g}$**, **$S_{D1} = 0.24\text{ g}$** ($S_S = 0.49$, $S_1 = 0.13$) | `USGS_ASCE7-22_RiskCatIII_SiteClassD_46.6832_-111.9756.json` |
-| Seismic Design Category | **SDC D** (governed by $S_{D1} = 0.24 \ge 0.20$) | ASCE/SEI 7-22 Sec 11.6 Table 11.6-2 |
-| SFRS Factors | **$R = 4$**, **$C_d = 4$**, **$\Omega_0 = 2.5$**, **$\Omega_{0,\text{collector}} = 2.0$**, $h_n = 28.0\text{ ft} \le 40\text{ ft}$ | ASCE/SEI 7-22 Table 12.2-1 Row A.6 & Fn b; `SDC-02` Sec 4 |
-| Period & $C_s$ | $T_a = 0.2435\text{ s}$, **$C_s = 0.13750$**, $F_{px}/W_{px} = 0.13750$ | ASCE/SEI 7-22 Sec 12.8.1.1 & Sec 12.10.1.1 |
-| Effective Seismic Weight $W$ | **2,092.61 kips** (Phase 1); **2,108.61 kips** (Phase 2 envelope, +16 kips RTUs) | `SDC-02` Sec 3; `M-601` Rev 3; `OBD-CDDC-B` Sec 2.2 |
-| Seismic Base Shear $V$ | **287.73 kips** (Phase 1); **289.93 kips** (Phase 2 envelope) | ASCE/SEI 7-22 Eq 12.8-1 |
-| Diaphragm Weights $W_{px}$ | $W_{px,X} = \mathbf{1,321.50\text{ kips}}$ ($F_{px,X} = 181.71\text{ kips}$, $w_{px,X} = 1,009.5\text{ plf}$); $W_{px,Y} = \mathbf{1,521.71\text{ kips}}$ ($F_{px,Y} = 209.24\text{ kips}$, $w_{px,Y} = 871.8\text{ plf}$) | `DAP-2` Rev 1; `FEMA P-2192-V1` Sec 7.6.1 |
-| Parapet Lever Action | $h_{\text{trib}} = 31^2 / 56 = \mathbf{17.1607\text{ ft}}$; parapet transfer = **316.07 plf** | `FEMA P-2192-V1` Sec 7.6.1 Step 1 |
-| Wall Anchorage ($F_p$) | $L_f = 180 / 240\text{ ft} \Rightarrow \mathbf{k_a = 2.0}$; $F_p = 0.2 k_a I_e W_p = 0.500 W_p = \mathbf{858.04\text{ plf}}$ (5.15 kips/anchor @ 6 ft o.c.) | ASCE/SEI 7-22 Sec 12.11.2.1; `UFC 3-301-01` Sec 3-6.4 Fig 3-1 |
+- **`/filesystem/final_batch4__structural_task6_seismic_diaphragm_shear__blind/output/submission.zip`** (45,339 bytes), containing at archive root:
+  1. `design_record.json` (14,078 bytes)
+  2. `diaphragm_plan.dxf` (54,265 bytes; 288 entities; units in feet `$INSUNITS = 2`; all 7 required layers populated)
+  3. `seismic_calculations.xlsx` (14,825 bytes; sheets `WEIGHTS`, `BASE_SHEAR`, `DIAPHRAGM_FORCES`, `WALL_FORCES`, `PARAPET_ANCHORAGE`, `CHORD_FORCES`)
+  4. `constraint_register.xlsx` (12,478 bytes; sheet `CONSTRAINT REGISTER`; 75 atomic active governing requirements; zero superseded, Building A, or wind citations)
+  5. `design_basis.md` (17,189 bytes; complete 9-section quantitative design basis narrative)
 
 ---
 
-## 3. Verification & Key Engineering Results
+### 1. Governing Seismic Basis & Resolved Document Conflicts
 
-- **VP-1 Verification (`DAP-2` Appendix A):** Exact agreement on all 6 benchmark metrics — $k_{\text{seg}} = 1279.40\text{ kip/in}$ (target `1279.4`), joint 1 = `0.2630` (target `0.2630`), joint 2 = `0.2527` (target `0.2527`), base moment 1 = `88.91 kip-in/kip` (target `88.91`), axial 1 = `0.2630` (target `0.2630`), isolated $k_{\text{seg},0} = 769.20\text{ kip/in}$ (target `769.2`).
-- **Global Equilibrium:** Verified across all 12 seismic load cases (`S01`–`S12`, 100/30 orthogonal + ±5% accidental torsion, max $A_x = 1.074$) with exact reaction-to-applied-load balance.
-- **Deck Attachment Zones (`Z1`–`Z12`, 39,200 sf net):**
-  - `Z1`: **P5** ($v_u = 939.0\text{ plf} \le \phi S_n = 1008.0\text{ plf}$, DCR = `0.932`, OK)
-  - `Z4`, `Z8`, `Z9`, `Z12`: **P4** ($\phi S_n = 804.0\text{ plf}$, all DCR $\le 0.90$, OK)
-  - `Z2`, `Z5`, `Z10`, `Z11`: **P3** ($\phi S_n = 648.0\text{ plf}$, all DCR $\le 0.75$, OK)
-  - `Z3`: **P2** ($\phi S_n = 456.0\text{ plf}$, DCR $\le 0.77$, OK)
-  - `Z6`, `Z7`: **P1** ($\phi S_n = 330.0\text{ plf}$, all DCR $\le 0.71$, OK)
-- **Wall Lines (As-Built Geometry per `RFI-041`, `ERL-2026-08`, `PCS-014` Rev B, & Laser Scan `ScanB_2026-08-07_interior.ply`):**
-  - **Wall S** (7 piers, 164.5 ft solid; `D-3` = 15.5 ft, `D-4` shifted +1.5 ft): Max $F_x = \mathbf{144.2\text{ kips}}$, `JC1` × 2/joint, `BA1`, `WA1` @ 6 ft o.c., subdiaphragm 60 ft × 120 ft (AR = 2.0 $\le 2.5$).
-  - **Wall N** (2 segments, 236.0 ft solid; `L-2` = 16 ft): Max $F_x = \mathbf{151.1\text{ kips}}$, `JC1` × 1/joint, `BA1`, `WA1` @ 6 ft o.c., subdiaphragm 60 ft × 120 ft (AR = 2.0 $\le 2.5$).
-  - **Wall W** (3 piers, 132.0 ft solid; `EY-1` = 44 ft): Max $F_x = \mathbf{148.2\text{ kips}}$, `JC1` × 2/joint, `BA1`, `WA1` @ 6 ft o.c., subdiaphragm 60 ft × 90 ft (AR = 1.5 $\le 2.5$).
-  - **Wall E** (3 segments, 162.0 ft solid): Max $F_x = \mathbf{157.4\text{ kips}}$, `JC1` × 1/joint, `BA1`, `WA1` @ 6 ft o.c., subdiaphragm 60 ft × 90 ft (AR = 1.5 $\le 2.5$).
-- **Erection Bracing (`ERC-07` & `29 CFR 1926.704(b)`):** Minimum **12.0 kips** per brace, maximum **20.0 ft** spacing along wall (min 2 braces per panel).
-
----
-
-## 4. Conflicts Resolved
-
-1. **Risk Category:** **Risk Category III ($I_e = 1.25$)** per `OBD-CDDC-B` Sec 1.4 & `SDC-02` Rev 2 Sec 2; supersedes schematic cover sheet (RC II), `USGS_ASCE7-22_RiskCatII_*`, and Building A (`SM-2019-04`).
-2. **Geotechnical & Ground Motion:** **Site Class D, ASCE/SEI 7-22** per `GEO-2026-071` Sec 4 & `USGS_ASCE7-22_RiskCatIII_SiteClassD_*`; supersedes `GEO-2019-118` (Parcel 4B, Site Class C, SUPERSEDED) and ASCE 7-16 USGS file.
-3. **Roof Plan & RTUs:** **`A-101` Rev 3**, **`S-201` Rev 2**, **`M-601` Rev 3** (6 Phase-1 RTUs = 45 kips, `RO-1` 60×40 ft, `RO-2` 80×20 ft, plus 16-kip Phase-2 envelope per `OBD-CDDC-B` Sec 2.2); supersedes `A-101` Rev 1 (SUPERSEDED).
-4. **As-Built Wall Openings:** **`RFI-041`** directs delegated design to use erected geometry (`ERL-2026-08`, `PCS-014` Rev B, `ScanB_2026-08-07_interior.ply` registered via `CDDC-SV-2026-041` to 0.0044 ft max residual) over `PC-101`/`PC-301` detailed positions.
-5. **Wind vs. Seismic:** Seismic governs (`SDC-02` Rev 2 & `WM-2026-09`).
+- **Design Format:** **LRFD** (Strength Design) throughout (`SDC-02 Rev 2` Sec. 9).
+- **Selected SFRS:** **Intermediate Precast Shear Walls (`intermediate_precast`)** per `ASCE/SEI 7-22` Table 12.2-1 Item A.4: **$R = 4$**, **$C_d = 4$**, **$\Omega_0 = 2.0$** (reduced from 2.5 per `ASCE/SEI 7-22` Table 12.2-1 **Footnote b** for a single-story structure with flexible/semi-rigid diaphragm), redundancy factor **$\rho = 1.0$** (`ASCE/SEI 7-22` Sec. 12.3.4.2), height limit **40 ft** in SDC D ($h_n = 28.0\text{ ft} \le 40.0\text{ ft}$).
+- **Site & Seismic Parameters (`SDC-02 Rev 2`, `OBD-CDDC-B Rev 4`, `GEO-2026-071`, `USGS_ASCE7-22_RiskCatIII_SiteClassD`):**
+  - Risk Category **III** ($I_e = 1.25$, County 911 tenant) — overrides schematic Risk Category II block on `A-101` and excludes `USGS_ASCE7-22_RiskCatII_SiteClassD` and `SM-2019-04` (Building A).
+  - Site Class **D** ($V_{s,100} = 905\text{ ft/s}$, `GEO-2026-071` Sec. 3.1) — supersedes `GEO-2019-118` (Site Class C, Parcel 4B).
+  - $S_{DS} = 0.44\text{ g}$, $S_{D1} = 0.24\text{ g}$, **SDC D**; $T_a = 0.020 \times 28.0^{0.75} = \mathbf{0.2434\text{ s}}$; **$C_s = 0.1375$**.
+- **Effective Seismic Weight & Diaphragm Forces (`ASCE/SEI 7-22` Sec. 12.10.1 & 12.10.2, `PR-07`, `FEMA P-2192-V1` Ch. 7):**
+  - $W_{\text{base}} = \mathbf{2,270.50\text{ kips}}$ ($V_{\text{base}} = \mathbf{312.19\text{ kips}}$); $W_{\text{future}} = \mathbf{2,286.50\text{ kips}}$ ($V_{\text{future}} = \mathbf{314.39\text{ kips}}$).
+  - Diaphragm forces ($F_{px}/w_{px} = 0.1375$):
+    - **E-W (X, 180 ft span):** Future Envelope $w_{px} = \mathbf{1,117.4\text{ plf}}$ ($F_{px} = \mathbf{201.1\text{ kips}}$) / Base $w_{px} = \mathbf{1,105.2\text{ plf}}$ ($F_{px} = \mathbf{198.9\text{ kips}}$).
+    - **N-S (Y, 240 ft span):** Future Envelope $w_{px} = \mathbf{956.0\text{ plf}}$ ($F_{px} = \mathbf{229.4\text{ kips}}$) / Base $w_{px} = \mathbf{946.9\text{ plf}}$ ($F_{px} = \mathbf{227.2\text{ kips}}$).
+  - Parapet cantilever transfer (`FEMA P-2192-V1` Sec. 7.6.1 Step 1): $h_{\text{trib}} = 31^2/(2 \times 28) = \mathbf{17.1607\text{ ft}}$, $W_p = \mathbf{1,716.07\text{ plf}}$ (parapet transfer = **316.07 plf** above simple-span mid-height).
+  - Out-of-plane wall anchorage (`ASCE/SEI 7-22` Sec. 12.11.2.1 & 12.11.2.2.2): $k_a = 2.0$, nominal $F_p = \mathbf{858.04\text{ plf}}$ (`8.58 kips/anchor @ 10 ft`); with mandatory **1.4** steel-element amplification, $1.4 F_p = \mathbf{1,201.25\text{ plf}}$ (**12.012 kips/anchor @ 10 ft**).
+- **Torsional Amplification $A_x$:** $A_x = 1.0000$ in all final-stage cases (`S01`–`S10`) and `S12`; max $A_x = \mathbf{1.3031}$ in erection case `S11`.
+- **As-Built Geometry Overrides (`RFI-041`, `CDDC-SV-2026-041`, `ERL-2026-08`, `PCS-014`):** `D-3 = 15.5 ft`, `S-P5 = 14.5 ft`, `L-2 = 16.0 ft` at $X = 154\text{–}170\text{ ft}$, `EY-1 = 44.0 ft`.
 
 ---
 
-## 5. Deliverable Files Produced
+### 2. Selected Design Configuration & Governing Checks
 
-All five required deliverables are packaged at the root of **`/filesystem/final_batch4__structural_task6_seismic_diaphragm_shear__blind/output/submission.zip`** (no enclosing folder) and verified by `check_deliverables.py` (exit 0, zero failures):
+| Scope Element | Selected Specification | Governing Demand / Capacity | Max DCR |
+|---|---|---|---|
+| **SFRS** | `intermediate_precast` ($R=4, C_d=4, \Omega_0=2.0$) | $h_n = 28.0\text{ ft} \le 40.0\text{ ft}$ | 0.700 |
+| **Deck Zones (`Z1`–`Z12`)** | `Z1:P5, Z2:P3, Z3:P3, Z4:P5, Z5:P4, Z6:P4, Z7:P2, Z8:P4, Z9:P4, Z10:P3, Z11:P4, Z12:P4` | Max $v_u = \mathbf{1,126.9\text{ plf}}$ vs. `P5` $\phi S_n = 1,195\text{ plf}$ | **0.943** |
+| **Chords, Collectors & Drag Struts (20 lines)** | `C1` (`L4x4x3/8`, ASTM A36, $F_y = 36\text{ ksi}$, $A_g = 2.86\text{ in}^2$, $\phi P_n = \mathbf{92.66\text{ kips}}$) | Max axial = **56.61 kips** (`CH-S`; $\Omega_0 = 2.0$ applied to all collectors/drags/openings) | **0.611** |
+| **Panel-to-Panel Vertical Joints** | `JC0` (isolated rocking/shear piers; `0` connectors/joint on all 4 walls) | Satisfies shear & overturning without vertical joint coupling | Compliant |
+| **Wall Base Tie-Downs** | `BA2` ($\phi T_n = 66.0\text{ kips}$) on all 4 walls (`S`, `N`, `W`, `E`) | Max uplift = **53.40 kips** (South Wall) | **0.809** |
+| **Out-of-Plane Wall Anchorage (Governing Wall Check)** | `WA2 @ 10 ft` ($\phi T_n = 13.95\text{ kips}$) on all 4 walls (`S`, `N`, `W`, `E`) | **1.4x steel demand = 12.012 kips** (nominal 8.58 kips, DCR 0.615) | **0.861** |
+| **Subdiaphragm Aspect Ratio** | `60 ft / 30 ft = 2.0` (`ASCE/SEI 7-22` Sec. 12.11.2.2.1) | $2.00 \le 2.50$ | 0.800 |
+| **Semi-Rigid Diaphragm Deflection** | DAP-2 Rev 1 2D FE | **3.595 in** (`S01`–`S12`) / **3.901 in** (20-case envelope) $\le 4.00\text{ in}$ | **0.899** |
+| **Shear Wall In-Plane Drift** | $\Delta = C_d \delta_e / I_e$ | **0.190 in** $\le 5.04\text{ in}$ | **0.038** |
+| **Erection Bracing (`ERC-07`)** | 2 braces/panel, capacity **12.0 kips**, max spacing **20.0 ft** | Complies with `29 CFR 1926.704` & `ERC-07 Rev 1` | Compliant |
 
-- `/filesystem/final_batch4__structural_task6_seismic_diaphragm_shear__blind/output/submission.zip`
-  - `design_record.json`
-  - `diaphragm_plan.dxf`
-  - `seismic_calculations.xlsx`
-  - `constraint_register.xlsx`
-  - `design_basis.md`
+---
+
+### 3. Installed Cost Summary (`PROC-114 Rev 2`)
+
+- **Total Installed Lateral Scope Cost:** **`$334,808.80`** vs. **`$395,000.00`** capital cap (**`$60,191.20` / 15.24% under budget**).
+- **Cost Efficiency:** Saves **$22,330.00** vs. coupled `intermediate_precast` (`JC1`: `$357,138.80`) and **$255,790.00** vs. `special_precast` (`$4,120/panel` SFRS premium = `$333,720` + `JC3` connectors = `$590,598.80`, exceeding the cap by `$195,598.80`).
+
+---
+
+### 4. Verification Status
+
+All automated checks in `check_deliverables.py` pass with exit code `0`, confirming 100% schema fidelity, independent DAP-2 FE feasibility across both 12-case and 20-case envelopes, exact cross-deliverable numerical consistency across all five files (including `T_a = 0.2434 s`, `max Ax = 1.3031` in `S11`, `rho = 1.0`, ASTM A36 `C1` $\phi P_n = 92.66\text{ kips}$, `1.4x` steel anchorage demand `12.012 kips`, consistent `governing_family` ranking, and Future Envelope + Base `w_px` on `diaphragm_plan.dxf`), complete DXF layer population and annotations, and 75 clean active citations in `constraint_register.xlsx`.

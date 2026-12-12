@@ -1,34 +1,32 @@
-The coordinated IFC4 BIM model and clash-free MEP routing for **Meridian Data Center — Phase 1 — Data Hall 1 (`hall_seed000_d000`)** have been generated, schema-validated (`express_rules=True`, 0 errors), and verified clash-free across all 270 `IfcProduct` solids.
+The coordinated IFC4 model for Data Hall `hall_seed000_d000` has been built, verified clash-free, and validated with `express_rules=True` (0 errors).
+
+### 1. Deliverables
+- **Self-contained builder script**: `output/solution.py` (uses `ifcopenshell==0.8.4` + `numpy` + stdlib only; all drawing data baked in as literals; no PNG reading; deterministic; CLI runtime ~2.0 s `< 300 s`; writes to `sys.argv[1]`, default `output/model.ifc`).
+- **Coordinated IFC4 model**: `output/model.ifc` (276 `IfcProduct` solids, millimetre project units, 2D profile points only, spatial hierarchy `IfcProject -> IfcSite -> IfcBuilding -> IfcBuildingStorey`, `IfcDistributionSystem` assignments, and `Pset_DCM_*` property sets).
+- **Drawing-note reconciliation log**: `output/reconciliation.json`.
+- **Independent mechanical verifier**: `check_deliverables.py` (all 38 checks PASS).
 
 ---
 
-### 1. Deliverables on Disk
-- **`output/solution.py`** — Self-contained, deterministic Python script (`ifcopenshell==0.8.4` + `numpy` + stdlib only; no PNG reading, no network, runs in < 2 s) that builds the complete IFC4 model and writes it to `sys.argv[1]` (default `output/model.ifc`).
-- **`output/model.ifc`** — Validated IFC4 model in millimetre project units (`IfcSIUnit` `MILLI` `METRE`), with metre placement translations (`is_si=True`), 2D `IfcArbitraryClosedProfileDef` profiles only, prescribed spatial hierarchy (`IfcProject` → `IfcSite` → `IfcBuilding` → `IfcBuildingStorey`), exact element classes, `IfcDistributionSystem` assignments, and 270 `Pset_DCM_*` property sets.
-- **`output/reconciliation.json`** — Drawing-note reconciliation log documenting all extracted dimensions, clearances, and code requirements across sheets `A-101`, `A-301`, `A-601`, `A-602`, `M-101`, `E-101`, and `F-101`.
-
----
-
-### 2. Reconciled Architectural & Background Model
-| Element | Class / Type | Count | Key Dimensions & Coordinates (mm) | Governing Sheets |
-|---|---|---|---|---|
-| **Hall & Access Floor** | `IfcSlab` / `FLOOR` | 1 | `27000 × 21000` (45 × 35 tiles @ 600 mm); 35 mm panel `Z ∈ [-35, 0]`; plenum to slab top `-900`; soffit `+3600` | A-101, A-301, A-602 |
-| **Structural Columns** | `IfcColumn` / `COLUMN` | 6 | `600 × 600`, full clear height `Z ∈ [0, 3600]`, at Grid A/B/C (`X = 8400, 16800, 25200`) × Grid 1/2 (`Y = 8400, 16800`) | A-101, A-301 |
-| **Cabinets (Racks)** | `IfcFurniture` / `USERDEFINED` / `"Rack"` | 128 | 119 × `C1` (`600 × 1200 × 2000`) + 9 × `N1` (`800 × 1200 × 2000`), 42 RU; Rows A–F at `Y = 3000, 6000, 8400, 11400, 13800, 16800`, West end `X = 1800` (tile D), Cross Aisle East edge `X = 11400`; facings S/N/S/N/S/N rotated about footprint centre | A-101, A-301, A-601 |
-| **In-Row CRAHs** | `IfcUnitaryEquipment` / `AIRHANDLER` / `"CRAH"` | 18 | `600 × 1200 × 2000` (3 per row, 50 kW, 9000 m³/h), facing per row | A-101, A-601, M-101 |
-| **Perimeter CRAHs** | `IfcUnitaryEquipment` / `AIRHANDLER` / `"CRAH"` | 4 | `1200 × 900 × 2000` (100 kW, 20000 m³/h), facing North at tiles `B01`, `P01`, `AC01`, `AQ01` (`X = 600, 9000, 16800, 25200`, `Y = 0`) | A-101, A-601, M-101 |
-| **PDUs** | `IfcElectricDistributionBoard` / `DISTRIBUTIONBOARD` / `"PDU"` | 6 | `762 × 813 × 1959` (225 kVA), 1800 mm east of each row east end, front flush with served row (`AJ05`, `AK10`, `AJ14`, `AK19`, `AJ23`, `AK28`; 4238 mm east margin from `PDU-06` to East wall) | A-101, A-601, E-101 |
-| **Cold-Aisle Containment** | `IfcCovering` / `CEILING` + `IfcDoor` / `DOOR` | 4 roofs + 8 doors | `CAC-BC` (`Y = 7200`) & `CAC-DE` (`Y = 12600`), split at Cross Aisle; 1400 mm wide × 55.5 mm thick roofs (`Z_underside = 2000.5`), 60 mm end doors | A-101, A-301, A-602 |
-| **Sprinkler Heads** | `IfcFireSuppressionTerminal` / `SPRINKLER` | 79 | 63 ceiling heads on 9 × 7 grid (`3000 mm` pitch from `1500 mm`, deflector `+3574.6 mm`, with `SPR-C51`/`SPR-C54` offset 30 mm clear of `COL-B2`/`COL-C2` corners) + 16 in-aisle heads under `CAC-BC`/`CAC-DE` (`+1890 mm`) | A-301, A-602, F-101 |
+### 2. Rebuilt Coordination Background (from Sheets `A-101`, `A-301`, `A-601`, `A-602`, `M-101`, `E-101`, `F-101`)
+- **Room & slabs (`A-101`, `A-301`, `A-602`)**: `27000 × 21000 mm` hall (`45 × 35` tiles at `600 mm` pitch), structural slab top at `-900 mm`, `35 mm` raised access floor panel at `z = -35..0 mm` (`865 mm` clear plenum below panel), ceiling slab soffit at `+3600 mm`, and `200 mm` CMU perimeter walls.
+- **Structural columns (`A-101`, `A-301` Note 4, `A-602`)**: 6 columns (`COL-A1..C2`, `600 × 600 × 3600 mm`, `z = 0..3600 mm`) at Grid `A/B/C` (`x = 8400, 16800, 25200 mm`) × Grid `1/2` (`y = 8400, 16800 mm`).
+- **IT cabinets (`A-101`, `A-601`)**: 128 racks (`IfcFurniture` / `USERDEFINED` / `"Rack"`), `119 × C1` (`600 × 1200 × 2000 mm`) and `9 × N1` (`800 × 1200 × 2000 mm`), placed across Rows A–F (`22, 23, 18, 23, 22, 20` racks respectively) with footprint-centre facing rotations (`South = 180°` on Rows A, C, E; `North = 0°` on Rows B, D, F).
+- **CRAHs (`A-601`, `M-101`)**: 22 `IfcUnitaryEquipment` (`AIRHANDLER`) units — 4 perimeter units (`CRAH-01..04`, `1200 × 900 × 2000 mm`, facing North, tiles `B01, P01, AC01, AQ01`) and 18 in-row units (`CRAH-A01..F03`, `600 × 1200 × 2000 mm`, 3 per row).
+- **PDUs (`A-101` Note 8, `A-601`, `E-101`)**: 6 `IfcElectricDistributionBoard` (`DISTRIBUTIONBOARD`) units (`PDU-01..PDU-06`, `762 × 813 × 1959 mm`, `225 kVA`) with fronts flush to their served row (`AJ05/AJ14/AJ23` facing South; `AK10/AK19/AK28` facing North).
+- **Cold-aisle containment (`A-301` Detail 3, `A-602`)**: `CAC-BC` (between Rows B & C, `y = 7200 mm`) and `CAC-DE` (between Rows D & E, `y = 12600 mm`), split at the cross aisle into 4 roof panels (`1400 W × 55.5 THK`, `z = 2000..2055.5 mm`) and 8 end doors (`60 × 2055.5 mm`).
+- **Sprinklers (`F-101`, `A-301`)**: 79 `IfcFireSuppressionTerminal` (`SPRINKLER`) heads — 63 ceiling heads (deflector at `z = 3574.6 mm`, including heads relocated clear of `COL-B2` and `COL-C2`) and 16 in-aisle heads beneath the containment roofs (deflector at `z = 1890.0 mm`).
 
 ---
 
 ### 3. Coordinated MEP Routing & Verification Results
-All three services enter at the West wall service entry **`(X = 0, Y = 9900)` mm** (per `M-101` & `E-101`), use straight axis-aligned segments with trimmed tee junctions (3 mm positive separation, zero solid overlap), and form single connected networks:
+All three services enter at the West wall `(x = 0, y = 9900 mm)` (`E-101`, `M-101`) as straight axis-aligned segments serving shared hot-aisle corridors (`y = 4500, 9900, 15300 mm`), with branch endpoints trimmed by `half_width + 3 mm` at T-junctions to eliminate solid overlap:
+- **Power Busway (`BW-1`, `128 × 147 mm`, `IfcCableSegment`/`BUSBARSEGMENT`)**: Overhead tier `z_center = 2950.0 mm` (`z = 2876.5..3023.5 mm`), 5 segments, total length **66.03 m**.
+- **Telecom Cable Tray (`CT-1`, `683 × 127 mm`, `IfcCableCarrierSegment`/`CABLETRAYSEGMENT`)**: Under-floor plenum tier `z_center = -200.0 mm` (`z = -263.5..-136.5 mm`, permitted per `A-301` Note 3 and `A-602`), 5 segments, total length **66.55 m**.
+- **Chilled-Water Pipe (`CHW-1`, DN100, bare OD `114.3 mm`, modelled at jacketed insulated OD `168.3 mm` per `M-101` Note 4, `IfcPipeSegment`/`RIGIDSEGMENT`)**: Overhead tier `z_center = 2750.0 mm` (`z = 2665.85..2834.15 mm`), 6 segments including South perimeter CRAH gallery branch at `y = 1500 mm`, total length **94.06 m**.
 
-| Service | Section (mm) | Zone & Centreline Elevation (mm) | Total Length (m) | Min Row Coverage | Key Code Clearances Achieved |
-|---|---|---|---|---|---|
-| **Power Busway (`BW-1`)** | `128 × 147` | Overhead, `Z = +2850` (`[+2776.5, +2923.5]`) | **62.26** | **98.0 %** (≥ 80 %) | Headroom **2776.5 mm** (≥ 2600 mm); Sprinkler standoff **651.1 mm** (≥ 460 mm) |
-| **Telecom Cable Tray (`CT-1`)** | `683 × 127` | Under-floor, `Z = -200` (`[-263.5, -136.5]`) | **61.83** | **99.0 %** (≥ 80 %) | **101.5 mm** clear under `-35 mm` floor panel (≥ 20 mm per ANSI/TIA-942-B 8.6.2); **2913.0 mm** separation from busway (≥ 300 mm) |
-| **Chilled Water (`CHW-1`)** | DN100 (`114.3` bare / **`168.3`** ASTM C585 insulated OD) | Under-floor, `Z = -600` (`[-684.15, -515.85]`) | **87.93** | **98.0 %** (≥ 80 %) | Max XY distance to any of 22 CRAHs (incl. `CRAH-01..04`) = **2200.8 mm** (≤ 2500 mm); **0** violations of 1800 mm PDU dedicated space; **215.85 mm** above `-900 mm` slab |
-| **Total** | — | — | **212.03 m** | **≥ 98.0 %** | **0** hard clashes (> 2 mm) & **0** 3D mesh BVH collisions across all 270 products; **0** EXPRESS validation errors |
+**Mechanical gate results (`python3 check_deliverables.py`):**
+- **Schema gate**: `IFC4 express_rules=True` — **0 errors**.
+- **Clash gate**: Full-model 3D AABB overlap check across all 276 products — **0 hard clashes (> 2.0 mm)**.
+- **Connectivity gate**: Single connected network per service reaching `(0, 9900 mm)` (`dist = 5.0 mm`); **100.0%** row length coverage within `2500 mm` across all 6 rows for all 3 services (`>= 80%` required); CHW within **816.3 mm** of all 22 CRAHs (`<= 2500 mm` required).
+- **Code compliance**: Overhead headroom **2666.0 mm** (`>= 2600 mm`); clearance below every ceiling sprinkler deflector **551.1 mm** (`>= 460 mm` and clear of 450 mm NFPA 13 obstruction zone); under-floor elevation **`[-263.5, -136.5] mm`** (within `[-900, -55] mm`); tray–busway separation **3013.0 mm** (`>= 300 mm`); **0** CHW intrusions into the `1800 mm` dedicated electrical space above PDUs; **0** runs wider than `1200 mm`; all 4 containment roofs protected by in-aisle sprinkler heads.

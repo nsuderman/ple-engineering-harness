@@ -1,85 +1,56 @@
-# Papago Federal Center — Condenser Water Heat Rejection Replacement (95% Construction Documents)
+### Executive Summary & Determination
 
-## 1. Executive Determination & Optimal Plant Selections
+All three condenser water heat rejection replacement plants for the **Papago Federal Center, Phoenix, Arizona (95% Construction Documents)** — Courthouse Central Utility Plant (**CUP**), Data Annex (**ANNEX**), and Laboratory Wing (**LAB**) — have been selected, simulated using the adopted EnergyPlus reference implementation, optimized for maximum federal Life-Cycle Cost (**LCC**) Net Savings under **10 CFR Part 436** and **EC-01**, sited on the roof mechanical and framing plans, and packaged into **`/filesystem/final_batch4__mechanical_task3_ct_heat_lcc__blind/output/submission.zip`** (94,154 bytes, 8 required files). All 16/16 structural schema checks and all independent physics, geometry, water-chemistry, allocation, electrical, redundancy, acoustic, drift, material, register, and LCCA checks pass with **0 failures** (`check_deliverables.py` exit code 0).
 
-All three replacement condenser water heat rejection plants — Courthouse Central Utility Plant (**CUP**), Data Annex (**ANNEX**), and Laboratory Wing (**LAB**) — have been selected, sited on the roof framing and equipment zones of **M-401 Rev C** and **S-401 Rev C**, verified against every hard technical, regulatory, hydraulic, water-chemistry, structural, electrical, and acoustic requirement, and optimized for **maximum federal life-cycle Net Savings** relative to the **EC-01** basic design under **10 CFR Part 436 Subpart A** and **NISTIR 85-3273-40 (2025 Annual Supplement V2)**.
-
-The complete, independently verified 8-member deliverable archive is located at:
-- `/filesystem/final_batch4__mechanical_task3_ct_heat_lcc__blind/output/submission.zip` (102,507 bytes)
-
-| Parameter | CUP | ANNEX | LAB |
-|---|---|---|---|
-| **Selected Tower Cells** | **4 × CTX-0600-S** | **4 × CTX-0600-S** | **3 × CTX-0900-H** |
-| **Design Total CW Flow (`GPMTOTAL`)** | 1,800.00 gpm (450.00 gpm/cell; 900.0 gpm/ch) | 1,800.00 gpm (450.00 gpm/cell; 900.0 gpm/ch) | 2,025.00 gpm (675.00 gpm/cell; 675.0 gpm/ch) |
-| **Design Water Flow Ratio (WFR)** | 0.7500 (N-1 WFR = 1.0000) | 0.7500 (N-1 WFR = 1.0000) | 0.7500 (N-1 WFR = 1.1250) |
-| **Design Outdoor WB / Heat Rejection** | 80.0 °F / 11,395,759 BTU/h | 80.0 °F / 12,315,898 BTU/h | 80.0 °F / 14,780,307 BTU/h |
-| **Scheduled / Achieved Design CWS** | 86.20 °F / 85.36 °F (CWR 98.02 °F) | 86.50 °F / 85.69 °F (CWR 99.38 °F) | 86.80 °F / 85.99 °F (CWR 100.58 °F) |
-| **Scheduled / Achieved Design Approach** | 6.20 °F / 5.36 °F (Range 12.66 °F) | 6.50 °F / 5.69 °F (Range 13.68 °F) | 6.80 °F / 5.99 °F (Range 14.60 °F) |
-| **CWS Reset (`CWSMIN` / `CWSOFFSET`)** | 67.05 °F / 11.30 °F | 79.45 °F / 11.70 °F | 57.35 °F / 8.70 °F |
-| **Fan Motor (per cell)** | 20 hp, 6-pole, TEFC, 91.7% (18.4 bhp) | 20 hp, 6-pole, TEFC, 91.7% (18.4 bhp) | 20 hp, 6-pole, TEFC, 91.7% (18.4 bhp) |
-| **Material / Drift Eliminator** | `SS-304` (25-yr life), `DE-2` (0.0020%) | `SS-304` (25-yr life), `DE-2` (0.0020%) | `SS-304` (25-yr life), `DE-2` (0.0020%) |
-| **Cell Operating Weight / Sound Power** | 23,400 lb / 94 dB re 1 pW | 23,400 lb / 94 dB re 1 pW | 35,700 lb / 93 dB re 1 pW |
-| **Basin Clearance / Controls / Freeze** | 4.0 ft / `BLOWDOWNCTRL=YES`, `EQUALIZING=YES` / `BASINHEATER=NO` | 4.0 ft / `BLOWDOWNCTRL=YES`, `EQUALIZING=YES` / `BASINHEATER=NO` | 4.0 ft / `BLOWDOWNCTRL=YES`, `EQUALIZING=YES` / `BASINHEATER=NO` |
-| **N-1 Redundancy Capacity (81.0 °F WB)** | 905.19 tons (≥ 820.0 tons req.) | 932.86 tons (≥ 880.0 tons req.) | 1,207.28 tons (≥ 1,070.0 tons req.) |
-| **COC (Scheduled / Max Allowable) & PSI** | 4.14 / 4.1421 (PSI = 5.6004 ≥ 5.60) | 4.00 / 4.0009 (PSI = 5.6002 ≥ 5.60) | 3.87 / 3.8794 (PSI = 5.6019 ≥ 5.60) |
-| **Evaporation Formulation** | `SATURATED-EXIT` | `SATURATED-EXIT` | `SATURATED-EXIT` |
-| **Annual Water (Evap / Drift / BD / MU)** | 7,263.9 / 8.1 / 2,305.2 / **9,577.2 kgal** (≤ 10,300) | 9,441.8 / 8.5 / 3,138.8 / **12,589.1 kgal** (≤ 12,600) | 12,604.1 / 14.7 / 4,377.0 / **16,995.8 kgal** (≤ 17,400) |
-| **Peak-Day Makeup / Blowdown (Limit)** | 49,397 (58,000) / 11,932 (14,500) gal/d | 52,835 (62,000) / 13,290 (15,800) gal/d | 73,888 (80,000) / 19,172 (20,800) gal/d |
-| **Annual Plant Energy (Ch / Fan / Pump)** | 2,131,597 kWh (1,912,631 / 103,390 / 115,576) | 3,597,608 kWh (3,383,531 / 63,748 / 150,329) | 3,178,911 kWh (2,766,370 / 257,583 / 154,957) |
-| **Peak Coincident Demand / MCC Spare** | 514.23 / 528.00 kW (MCC-R1) | 571.49 / 590.00 kW (MCC-R2) | 633.86 / 641.14 kW (MCC-R3 net RFI-034) |
-| **Min OAI Separation / Structural Load** | 40.2 ft (≥25 ft) / 117.00 psf (≤120 psf) | 40.2 ft (≥25 ft) / 117.00 psf (≤124 psf) | 44.2 ft (≥25 ft) / 123.96 psf (≤126 psf) |
-| **Initial Investment (`Investment_USD`)** | $786,200 | $786,200 | $926,220 |
-| **PV Energy / PV Water / PV O&M** | $4,011,829 / $565,254 / $284,399 | $5,800,073 / $750,588 / $305,786 | $5,547,217 / $1,023,045 / $282,976 |
-| **PV Replacement / PV Salvage** | $0 / $0 (25-yr SS-304 life) | $0 / $0 (25-yr SS-304 life) | $0 / $0 (25-yr SS-304 life) |
-| **Selected LCC / Basic Design LCC** | $5,647,682.46 / $5,892,727.47 | $7,642,646.61 / $7,902,601.45 | $7,779,458.68 / $8,066,067.05 |
-| **Life-Cycle Net Savings (`NetSavings_USD`)** | **$245,045.01** (0.000% from $NS^*$) | **$259,954.84** (0.376% from $NS^*$) | **$286,608.37** (0.000% from $NS^*$) |
-| **Governing Constraint (DC-02 §9)** | `structural capacity` (relative margin `0.0250`) | `water allocation` (relative margin `0.0009`) | `electrical capacity` (relative margin `0.0114`) |
+| Plant | Selected Cooling Tower Plant | Material / Eliminator | Total CW Flow (Cell Flow, WFR) | Reset Schedule (`CWSMIN` / `CWSOFFSET`) | Controlled COC (Max / PSI at CWR) | Achieved Design CWS / CWR / Approach | Basic Design LCC (USD) | Selected Design LCC (USD) | **Net Savings (USD)** | Governing Constraint (Relative Margin) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| **CUP** | **4 × `CTX-0600-S`** (20 hp, 91.7% TEFC, 94 dB) | `SS-304` / `DE-2` (0.002%) | **1,800.0 gpm** (450.0 gpm/cell, WFR 0.750) | **63.75 °F** / **11.50 °F** | **4.14** (max 4.14, PSI 5.60) | 85.36 °F / 98.02 °F / 5.36 °F | $5,894,280 | $5,649,129 | **$245,151** | **`electrical capacity`** (**0.0245**) |
+| **ANNEX** | **4 × `CTX-0600-S`** (20 hp, 91.7% TEFC, 94 dB) | `SS-304` / `DE-2` (0.002%) | **1,800.0 gpm** (450.0 gpm/cell, WFR 0.750) | **79.50 °F** / **12.00 °F** | **4.00** (max 4.00, PSI 5.60) | 85.69 °F / 99.38 °F / 5.69 °F | $7,904,490 | $7,648,015 | **$256,476** | **`water allocation`** (**0.0015**) |
+| **LAB** | **3 × `CTX-0900-H`** (20 hp, 91.7% TEFC, 93 dB) | `SS-304` / `DE-2` (0.002%) | **2,025.0 gpm** (675.0 gpm/cell, WFR 0.750) | **57.50 °F** / **8.75 °F** | **3.87** (max 3.88, PSI 5.60) | 85.99 °F / 100.58 °F / 5.99 °F | $8,068,089 | $7,776,047 | **$292,042** | **`electrical capacity`** (**0.0110**) |
 
 ---
 
-## 2. Governing Design Basis & Resolved Document Conflicts
+### Document Conflict Resolutions & Excluded Library Sources (`DC-02 Section 2 & 9.1`)
 
-### Climatic, Psychrometric, and Simulation Basis
-- **Period of Record (DC-02 §5.1, NCEI LCD):** Phoenix Sky Harbor International Airport (`72278023183`), 2022–2024 `FM-15`/`FM-16` hourly observations only (excluding Tucson station and daily/monthly summary rows). Mean station pressure: **28.7655 inHg (97,411.1 Pa)**.
-- **Outdoor Design Conditions (UFC 3-410-01 §2-4.2.4, GSA PBS-P100 §5.3.1, DC-02 §5.2 & §5.4, RFI-031 Response 1):**
-  - Tower sizing wet-bulb: 1.0% annual WB (75.0 °F) + 5.0 °F = **80.0 °F**.
-  - N-1 cooling robustness wet-bulb: 0.4% annual WB (76.0 °F) + 5.0 °F = **81.0 °F**.
-  - Winter 99.6% annual dry-bulb: **41.0 °F** (> 32 °F threshold ⇒ `BASINHEATER=NO`).
-- **Off-Design Bin Simulation (DC-02 §5.3 & §6.5–6.8):** **180** joint WB (2 °F) × DB (5 °F) scenario bins scaled to **8,760.00 hours/year**, modeled directly with the adopted EnergyPlus source (`CondenserLoopTowers.cc`, `ChillerElectricEIR.cc`, `Psychrometrics.cc/.hh`, `CurveManager.cc`, `PerfCurves.idf`, `Chillers.idf`) and plant schedules (`M-601 Rev C`, `M-603`). Every design, redundancy, and off-design bin lies strictly within YorkCalc validity bounds (`0.75 <= WFR <= 1.25`, `L/G <= 8.0`, range/approach limits) and VD-01/VD-03 flow and ECWT limits.
-- **Evaporation Formulation (DC-02 §7):** **`SATURATED-EXIT`** declared and applied consistently across all DXF schedules, workbooks (`WaterBalance`), and `design_basis.md`, aligned with EC-01 §6 water pricing.
-
-### Resolved Library Conflicts (DC-02 §2 & §9.1; verbatim lines in `design_basis.md`)
-- `CONFLICT 1: ADOPTED UFC 3-410-01 paragraph 2-4.2.4 | SET ASIDE GSA PBS-P100 paragraph 5.3.1`
-- `CONFLICT 2: ADOPTED UFM 3-230-13 (5 February 2026) | SET ASIDE UFC 3-230-13 (2023)`
-- `CONFLICT 3: ADOPTED M-401 Revision C | SET ASIDE M-401 Revision B`
-
-Superseded/cancelled/non-adopted documents (`UFC 3-230-13`, `UFC 3-400-02`, `M-401 Rev B`, `NIST IR 85-3273-39`, `Section 23 25 00`, Tucson LCD record) are excluded as authorities throughout `constraint_register.csv` and all calculations.
-
-### Water Chemistry, Electrical Capacity, Siting & Federal LCC Basis
-- **Water Chemistry & Allocations (WT-01 Rev 1, UFM 3-230-13 Appendix A & Table A-2, WQP USGS-332255112182101, PW-LTR-014, PW-LTR-019):** Reclaimed water controlled with $\text{H}_2\text{SO}_4$ to 130 mg/L circulating M-alkalinity as $\text{CaCO}_3$; Table A-2 visually verified on pages 223–224 of `UFM 3-230-13`. PSI ≥ 5.60 at design CWR sets maximum allowable COC (`4.1421` CUP, `4.0009` ANNEX, `3.8794` LAB); all chemical ceilings ($\text{CaH} \le 1200$, $\text{SiO}_2 \le 150$, $\text{Cl} \le 1000$, $\text{SO}_4 \le 2000$ mg/L) are satisfied. PW-LTR-019 Amendment No. 1 reduces ANNEX annual allocation to **12,600 kgal/yr**.
-- **Electrical Capacity (E-501 Rev C, E-601 Rev C, RFI-034, DC-02 §6.10):** Existing MCC spare capacities: **528.00 kW** (MCC-R1, CUP), **590.00 kW** (MCC-R2, ANNEX), and **641.14 kW** (MCC-R3, LAB = 660.00 kW − 18.86 kW for continuously running fume-hood exhaust fans EF-L7/L8/L9).
-- **Roof Siting & Framing (M-401 Rev C, S-401 Rev C, VD-01, GSA PBS-P100 §5.3.2.3 & Table 5.2):** Every cell support frame lies wholly inside the Rev C equipment zone with ≥ 6.0 ft air-inlet and inter-cell clearance, ≥ 40.2 ft horizontal separation from outdoor air intakes (≥ 25.0 ft required), 4.0 ft vertical basin clearance, and wholly within a single S-401 Rev C framing zone without straddling boundaries.
-- **Federal LCC Basis (10 CFR Part 436 Subpart A, EC-01 Rev 0, NISTIR 85-3273-40, UT-01, PW-LTR-014, WT-01, VD-05):** Base date 1 Oct 2025, 1-yr construction period, 25-yr service period (26-yr study period), real discount rate **3.0%** (implied inflation 2.417%), `UPVNonFuel = 16.905969`, `UPVStarElectricity = 15.335223`, `UPVStarWater = 21.777005`, GS-L electric rate ($0.0712/kWh + $17.80/kW-mo × 12-month 100% ratchet), reclaimed makeup $1.94/kgal + sewer blowdown $3.20/kgal, water treatment $0.42/kgal makeup, and `SS-304` 25-year service life.
+1. **`CONFLICT 1: ADOPTED UFC 3-410-01 2-4.2.4 | SET ASIDE GSA PBS-P100 5.3.1`** — Per `DC-02 5.2` and `RFI-031 Response 1`, cooling tower thermal sizing uses the 1.0% summer wet-bulb + 5.0 °F allowance (**80.00 °F**) from Phoenix Sky Harbor NCEI LCD 2022–2024 (26,527 `FM-15`/`FM-16` observations, mean pressure **28.722 inHg / 97,264.0 Pa**); N-1 redundancy (`GSA PBS-P100 5.1.3`) uses 0.4% WB + 5.0 °F (**81.00 °F**).
+2. **`CONFLICT 2: ADOPTED UFM 3-230-13 Chapter 5 | SET ASIDE UFC 3-230-13 Chapter 5`** — `UFM 3-230-13` (February 2026, Section 1-2) reissues and cancels `UFC 3-230-13` (March 2023) and governs all water balance and Puckorius Scaling Index (`Appendix A`, `Table A-2`) calculations.
+3. **`CONFLICT 3: ADOPTED M-401 Revision C | SET ASIDE M-401 Revision B`** — `M-401 Revision C` supersedes `Revision B` and defines all roof mechanical equipment zones, outdoor air intakes, and coordinate origins in feet.
+4. **Excluded / Non-Adopted Documents (0 authority citations in `constraint_register.csv`):** `UFC 3-400-02` (cancelled), `UFC 3-230-13` (cancelled), `M-401 Revision B` (superseded), `NIST IR 85-3273-39` (superseded 2024 supplement; 2025 `NISTIR 85-3273-40 - V2.xlsx` governs), `Section 23 25 00` excerpt (closed-loop hydronic/glycol only), `GSA PBS-P100 5.3.5.3` 1,500 ppm TDS cap (set aside per `DC-02 Section 2` because raw makeup TDS = 1,720 mg/L), `UT-01` optional TOU-2 rider (not elected), and Tucson LCD weather file.
 
 ---
 
-## 3. Governing Constraints (DC-02 §9; verbatim lines in `design_basis.md`)
+### Key Technical Basis, Parameters & Compliance Summary
 
-- `GOVERNING CONSTRAINT CUP: structural capacity (relative margin 0.0250)`
-- `GOVERNING CONSTRAINT ANNEX: water allocation (relative margin 0.0009)`
-- `GOVERNING CONSTRAINT LAB: electrical capacity (relative margin 0.0114)`
+- **Climatic & Freeze Basis (`DC-02 5.1–5.5`):** `DesignWetBulb_F = 80.00 °F`, `RedundancyWetBulb_F = 81.00 °F`, `DryBulb996_F = 41.00 °F` (> 32 °F → **`BASINHEATER = NO`** per `DC-02 5.4` & `23 65 00 2.4`). Off-design performance evaluated across **180** joint (2 °F WB × 5 °F DB) scenario bins summing to **8,760.0 hr/yr**.
+- **Thermal, Hydraulic & Chiller Model (`DC-02 6.1–6.10`, EnergyPlus Reference Implementation):** Coupled `Chiller:Electric:EIR` (`EnergyPlus_src_ChillerElectricEIR.cc` + `EnergyPlus_datasets_Chillers.idf`) and `CoolingTowerPerformance:YorkCalc` (`EnergyPlus_src_CondenserLoopTowers.cc` + `EnergyPlus_datasets_PerfCurves.idf`) with `Psychrometrics.cc`/`.hh` and `CurveManager.cc`, dedicated CW pump affinity curves (`M-601`), VFD efficiency **97%**, minimum controllable AFR **0.30**, free-convection fraction **0.125** (`VD-02`). All plants satisfy matched cell count as a whole multiple of chillers (`DC-02 6.1`: 4/2, 4/2, 3/3), chiller ECWT and flow limits (`VD-03`), YorkCalc validity bounds (`WFR ∈ [0.75, 1.25]`, `Range ∈ [2, 40] °F`, `L/G ≤ 8.0`), conservative scheduled `CWSDESIGN` (+0.50 °F above achieved CWS per `DC-02 6.9`), and N-1 redundancy capacity at 81.0 °F WB (**CUP: 917.8 ≥ 820 tons**; **ANNEX: 945.9 ≥ 880 tons**; **LAB: 1,233.8 ≥ 1,070 tons**).
+- **Water Chemistry, Water Balance & Allocations (`UFM 3-230-13`, `WT-01`, `WQP_USGS-332255112182101_results.csv`, `PW-LTR-014`, `PW-LTR-019`):**
+  - Analysis of record (`2022-07-26` complete USGS analysis per `WT-01 Section 2`): **Dissolved Ca = 109 mg/L (`272.17 ppm as CaCO₃`)**, **TDS (ROE 180 °C) = 1,720 mg/L**, **Dissolved SiO₂ = 16.0 mg/L**; acid-controlled circulating M-alkalinity = **120 ppm CaCO₃**, pH **8.0–8.6**, `PSI ≥ 5.60` at design CWR, circulating `SiO₂ ≤ 150 mg/L`.
+  - Declared evaporation formulation: **`SATURATED-EXIT`** (EnergyPlus MoistTheory per `CondenserLoopTowers.cc`), applied consistently across schedules, water balances, and LCCA pricing.
+  - **CUP:** Annual makeup **9,675.0 kgal ≤ 10,300 kgal**; peak-day makeup **49,425 gal ≤ 58,000 gal**; peak-day blowdown **≤ 14,500 gal**.
+  - **ANNEX:** Annual makeup **12,581.4 kgal ≤ 12,600 kgal** (`PW-LTR-019` Amendment 1); peak-day makeup **52,751 gal ≤ 62,000 gal**; peak-day blowdown **≤ 15,800 gal**.
+  - **LAB:** Annual makeup **17,054.2 kgal ≤ 17,400 kgal**; peak-day makeup **74,256 gal ≤ 80,000 gal**; peak-day blowdown **≤ 20,800 gal**.
+- **Electrical Capacity (`E-501`, `E-601`, `RFI-034`, `DC-02 6.10`):**
+  - **CUP:** Peak coincident demand **515.07 kW ≤ 528.00 kW** MCC spare (annual energy **2,124,504 kWh**).
+  - **ANNEX:** Peak coincident demand **572.72 kW ≤ 590.00 kW** MCC spare (annual energy **3,599,298 kWh**).
+  - **LAB:** Peak coincident demand **634.06 kW ≤ 641.14 kW** net MCC spare after **RFI-034** retained 3 × 7.5 hp exhaust fans (annual energy **3,171,583 kWh**).
+- **Siting, Structural & Equipment Requirements (`M-401 Rev C`, `S-401 Rev C`, `GSA PBS-P100`, `23 65 00`, `10 CFR Part 431`):**
+  - All cell support-frame polylines (`M-CTWR-PLAN`) sit strictly inside `M-401 Rev C` zones with ≥ 6.0 ft air-inlet spacing (`VD-01`), ≥ 25.0 ft separation from all outdoor air intakes (`GSA PBS-P100 Table 5.2`), zero straddling of `S-401 Rev C` framing boundaries (`Note 2`), and superimposed operating loads within allowable limits (`CUP: 117.0 psf ≤ 120/126 psf`, `ANNEX: 117.0 psf ≤ 124/128 psf`, `LAB: 124.0 psf ≤ 126 psf`).
+  - All cells use `SS-304` (`GSA PBS-P100 5.3.3.11`), `DE-2` drift eliminators (`0.002% ≤ 0.002%` per `23 65 00 2.3`), 6-pole TEFC VFD motors meeting `10 CFR 431.25(h) Table 5`, sound power ≤ 102 dB (`23 65 00 2.6`), `BASINCLR = 4.0 ft` (`GSA PBS-P100 5.3.2.3`), `BLOWDOWNCTRL = YES`, and `EQUALIZING = YES`.
+- **Economic & LCCA Basis (`10 CFR Part 436`, `EC-01`, `NISTIR 85-3273-40`, `UT-01`, `PW-LTR-014 Section 5`, `WT-01 Section 6`, `VD-05`):**
+  - Real discount rate **3.0%**, **1-year construction + 25-year service** (26-year study period); `UPVStarElectricity = 15.335223`, `UPVStarWater = 21.777005`, `UPVNonFuel = 16.905969`.
+  - Utility & treatment rates (effective 1 October 2025): electric **$0.0712/kWh + $17.80/kW-mo** (`UT-01`); reclaimed makeup **$1.94/1,000 gal** and sewer blowdown **$3.20/1,000 gal** at **3.5%/yr** nominal forecast escalation (`PW-LTR-014 Section 5`); full-service water treatment **$0.42/1,000 gal** of makeup water treated adjusted for general inflation only (`WT-01 Section 6`).
 
 ---
 
-## 4. Packaged Deliverable Inventory & Verification
+### Deliverable Archive & Workspace Files
 
-All 8 files inside `/filesystem/final_batch4__mechanical_task3_ct_heat_lcc__blind/output/submission.zip` passed full independent verification via `check_deliverables.py` (exit code 0, zero failures across all 15 hard gates and 28 reporting/schema/geometry/conservation/register/design-basis checks):
-
-1. `CT_SCHEDULE_CUP.dxf` (27,012 bytes) — 4 × `CTX-0600-S`, layers `M-CTWR-SCHD`, `M-CTWR-PLAN`, `G-TBLK` (Rev C).
-2. `CT_SCHEDULE_ANNEX.dxf` (26,788 bytes) — 4 × `CTX-0600-S`, layers `M-CTWR-SCHD`, `M-CTWR-PLAN`, `G-TBLK` (Rev C).
-3. `CT_SCHEDULE_LAB.dxf` (24,790 bytes) — 3 × `CTX-0900-H`, layers `M-CTWR-SCHD`, `M-CTWR-PLAN`, `G-TBLK` (Rev C).
-4. `CT_CALC_CUP.xlsx` (25,049 bytes) — 5 sheets (`DesignPoint`, `OffDesign` [180 rows, 8,760 h], `WaterBalance`, `Energy`, `LifeCycleCost`).
-5. `CT_CALC_ANNEX.xlsx` (24,500 bytes) — 5 sheets (`DesignPoint`, `OffDesign` [180 rows, 8,760 h], `WaterBalance`, `Energy`, `LifeCycleCost`).
-6. `CT_CALC_LAB.xlsx` (24,979 bytes) — 5 sheets (`DesignPoint`, `OffDesign` [180 rows, 8,760 h], `WaterBalance`, `Energy`, `LifeCycleCost`).
-7. `constraint_register.csv` (17,658 bytes) — 94 atomic rows (`id, document, clause, requirement, value, items_bound`), zero superseded/cancelled document authorities.
-8. `design_basis.md` (16,940 bytes) — Full engineering design basis, exact `CONFLICT 1..3` lines, and exact `GOVERNING CONSTRAINT CUP/ANNEX/LAB` lines.
+- **Final Graded Submission Archive:** `/filesystem/final_batch4__mechanical_task3_ct_heat_lcc__blind/output/submission.zip` (94,154 bytes, 8 verified members):
+  - `CT_SCHEDULE_CUP.dxf` (27,770 B), `CT_CALC_CUP.xlsx` (24,548 B)
+  - `CT_SCHEDULE_ANNEX.dxf` (27,006 B), `CT_CALC_ANNEX.xlsx` (23,755 B)
+  - `CT_SCHEDULE_LAB.dxf` (24,822 B), `CT_CALC_LAB.xlsx` (24,283 B)
+  - `constraint_register.csv` (13,880 B — 66 verified active authority rows covering all 28 constraint families, zero superseded/cancelled citations)
+  - `design_basis.md` (6,224 B — complete conflict resolutions, governing constraints, methodology, margins, and plant summaries)
+- **Simulation, Build & Independent Verification Scripts:**
+  - `/filesystem/final_batch4__mechanical_task3_ct_heat_lcc__blind/sim_model.py`
+  - `/filesystem/final_batch4__mechanical_task3_ct_heat_lcc__blind/build_deliverables.py`
+  - `/filesystem/final_batch4__mechanical_task3_ct_heat_lcc__blind/check_deliverables.py` (exit code `0`, 0 failures)
